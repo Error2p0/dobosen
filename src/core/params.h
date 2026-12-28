@@ -27,6 +27,9 @@ extern const ParamInfo PARAM_INFO[PARAM_COUNT];
 
 typedef std::vector<std::pair<double, double> > Table;
 
+enum Material { FLAT = 0, EDGED = 1 };   // flat strip; strip with a folded edge
+const int MATERIAL_FIELDS = 13;
+
 struct Params {
     double v[PARAM_COUNT];
     std::string seq;      // slotting sequence, value of SEQ
@@ -38,9 +41,17 @@ struct Params {
     double spinUpMs;      // wait after switching the cutter motor on
     double holesClockwise; // 1 = run holes the other way round, slotted from the back
     int cardNo;
+    int material;         // Material the values above are for
+    double stash[MATERIAL_FIELDS];   // the values of the other material
 
     Params();
     double operator[](ParamId id) const { return v[id]; }
+
+    // Settings that differ between the two kinds of strip (slots, bend strength, offset).
+    double& materialField(int i);
+    static const char* materialKey(int i);
+    void setMaterial(int m);              // swaps those settings
+    void copyMaterial(const Params& from); // takes the other material's settings from there
 
     // Bender angle, without backlash, for a radius. Clamped to the table.
     double bendAngle(double radius, bool positive) const;

@@ -285,6 +285,28 @@ struct Rig {
     void clean() { for (size_t i = 0; i < sim.violations.size(); i++) { CHECK(!"unsafe"); std::printf("  unsafe: %s\n", sim.violations[i].c_str()); } }
 };
 
+// Flat strip (group 1) and folded edge (group 2) of the original program.
+static void testMaterials() {
+    Params edged = machine(), p = edged;
+    CHECK(parseSysIni(slurp("SYS_0.ini"), p) == ""); parseFormText(slurp("formtext_0.ini"), p);
+    p.material = FLAT; p.copyMaterial(edged);
+    CHECK(p.unsupported() == ""); NEAR(p[FSWING_MAX], -20.5, 0); NEAR(p.offset, 0, 0);
+    ControlPath c = originalPoints("original_points.dat");
+    Job j = planJob(std::vector<ControlPath>(1, c), p);
+    CHECK(j.error == "" && j.slots.size() == 3); 
+    double drawn = 0;
+    for (size_t i = 1; i < c.pts.size(); i++) drawn += dist(c.pts[i - 1].p, c.pts[i].p);
+    NEAR(j.pieceLength[0], drawn, 1e-6);
+    for (size_t i = 0; i < j.ops.size(); i++) if (j.ops[i].type == OP_SWING) NEAR(j.ops[i].a, 0, 0);   // straight slots
+    Rig r(p); r.run(Command(CMD_HOME)); CHECK(r.job(j).message == "Job finished."); CHECK(r.sim.cuts.size() == 3); r.clean();
+    Params q;
+    CHECK(loadConfig(saveConfig(p), q) == ""); CHECK(q.material == FLAT); NEAR(q[FSWING_MAX], -20.5, 0);
+    q.setMaterial(EDGED); NEAR(q[FSWING_MAX], 14.5, 0); NEAR(q[FSWING_MODE], 0, 0); NEAR(q.offset, .6, 1e-9);
+    for (int i = 0; i < PARAM_COUNT; i++) if (i != SEQ) NEAR(q.v[i], edged.v[i], 1e-9 * std::fabs(edged.v[i]));
+    q.v[X_PPU] = 160; q.v[K_POSCONT] = 1.1; q.setMaterial(FLAT);   // feed calibration is shared, bend strength is not
+    NEAR(q[X_PPU], 160, 0); NEAR(q[K_POSCONT], 1, 0); NEAR(q.offset, 0, 0);
+}
+
 static Job letters(const Params& p) {
     Drawing d;   // L with an inside corner, a disc, a large ring: jobs overlap at the bender
     CHECK(loadDxf(dxf("0\nLWPOLYLINE\n70\n1\n10\n0\n20\n0\n10\n300\n20\n0\n10\n300\n20\n80\n10\n80\n20\n80\n10\n80\n20\n400\n10\n0\n20\n400\n"
@@ -429,7 +451,7 @@ static void testThread() {
 
 int main(int argc, char** argv) {
     struct { const char* n; void (*f)(); } t[] = {{"settings", testParams}, {"original_job", testAgainstOriginal},
-        {"drawings", testGeometry}, {"inside_corners", testInsideCorner}, {"trajectory", testTrajectory},
+        {"drawings", testGeometry}, {"inside_corners", testInsideCorner}, {"materials", testMaterials}, {"trajectory", testTrajectory},
         {"machine", testMachine}, {"stop", testStop}, {"thread", testThread}};
     for (size_t i = 0; i < sizeof t / sizeof t[0]; i++)
         if (argc < 2 || std::string(argv[1]) == t[i].n) { std::printf("%s\n", t[i].n); t[i].f(); }

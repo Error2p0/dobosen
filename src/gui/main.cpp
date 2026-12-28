@@ -61,9 +61,10 @@ enum {
     ID_BUTTONS, ID_TESTARC, ID_SWING0, ID_SWING180, ID_HELPTEXT, ID_ABOUT,
     ID_SCALE = 200, ID_OFFSET, ID_GAP, ID_COPIES, ID_ALL, ID_NONE, ID_REVERSE, ID_NEXTSTART,
     ID_START, ID_PAUSE, ID_STOP, ID_HOME, ID_JOGF, ID_JOGB, ID_DIST, ID_FEEDBY, ID_RETRACT, ID_CLAMP,
-    ID_SPINDLE, ID_ANGLE, ID_BEND, ID_TESTSLOT
+    ID_SPINDLE, ID_ANGLE, ID_BEND, ID_TESTSLOT, ID_STRIP
 };
 static const wchar_t* TITLE = L"Dobosen Control";
+static const wchar_t* STRIP_NAME[] = {L"Flat strip", L"Folded edge strip"};
 static HINSTANCE inst;
 static HWND wnd, view;
 static HFONT font, bold, big;
@@ -97,6 +98,15 @@ static bool post(const Command& c) {
     if (ctl->post(c)) return true;
     MessageBeep(MB_ICONWARNING);
     return false;
+}
+
+static std::string windowsVersion() {
+    OSVERSIONINFOW o = {};
+    o.dwOSVersionInfoSize = sizeof o;
+    GetVersionExW(&o);
+    char b[60];
+    sprintf(b, "%lu.%lu", o.dwMajorVersion, o.dwMinorVersion);
+    return b;
 }
 
 static void replan() {
@@ -197,40 +207,56 @@ static bool applySettings(const Params& p, HWND owner) {
     saveSettings();
     SetDlgItemTextW(wnd, ID_OFFSET, fmt(L"%.6g", p.offset).c_str());
     SetDlgItemTextW(wnd, ID_GAP, fmt(L"%.6g", p.gap).c_str());
+    SendDlgItemMessageW(wnd, ID_STRIP, CB_SETCURSEL, p.material, 0);
     replan();
     return true;
 }
 
-// Reads SysPara\... of the original program. Groups count from 0 here, from 1 on its screen.
+static std::string readGroup(const W& from, int group, int bend, Params& p) {
+    std::string t, e;
+    Params q = p;
+    W s = from + L"SysPara\\", g = fmt(L"%.0f.ini", group), k = fmt(L"%.0f.ini", bend);
+    if (!readFile(s + L"SYS_" + g, t)) return "SysPara\\SYS_n.ini was not found in this folder.";
+    if (!(e = parseSysIni(t, q)).empty()) return "SYS file: " + e;
+    if (!readFile(s + L"wanfubiaoP_" + k, t) || !(e = parseTable(t, q.bendPos)).empty()) return "Bend table P: " + e;
+    if (!readFile(s + L"wanfubiaoN_" + k, t) || !(e = parseTable(t, q.bendNeg)).empty()) return "Bend table N: " + e;
+    if (readFile(s + L"pfjj_" + k, t) && !(e = parseSpacing(t, q.spacing)).empty()) return "Spacing table: " + e;
+    if (readFile(s + L"formtext_" + g, t) || readFile(from + L"formtext.ini", t)) parseFormText(t, q);
+    if (!(e = q.unsupported()).empty()) return e;
+    p = q;
+    return "";
+}
+// Reads SysPara\... of the original program. On this machine its group 1 is flat strip and group 2
+// strip with a folded edge; the names in ParaGroup.ini (GB2312) are checked before relying on that.
 static std::string importOriginal(const W& from, Params& p, W& what) {
     int group = 0, bend = 0;
+    bool named = false;
     std::string t;
     if (readFile(from + L"ParaGroup.ini", t)) {
-        std::vector<int> nums;
-        size_t a = 0;
-        int line = 0;
-        while (a < t.size()) {
-            size_t b = t.find('\n', a);
-            if (b == std::string::npos) b = t.size();
-            if (line == 0) group = atoi(t.substr(a, b - a).c_str()) - 1;
-            if (line == 11) bend = atoi(t.substr(a, b - a).c_str()) - 1;
-            line++;
-            a = b + 1;
-        }
+        std::vector<std::string> l(1);
+        for (size_t i = 0; i < t.size(); i++) if (t[i] == '\n') l.push_back(""); else if (t[i] != '\r') l.back() += t[i];
+        l.resize(12);
+        group = atoi(l[0].c_str()) - 1;
+        bend = atoi(l[11].c_str()) - 1;
+        named = l[1] == "\xC6\xBD\xB0\xE5" && l[2] == "\xB1\xDF\xB4\xF8";
     }
     if (group < 0 || group > 9) group = 0;
     if (bend < 0 || bend > 9) bend = 0;
     Params q = p;
-    W s = from + L"SysPara\\", g = fmt(L"%.0f.ini", group), k = fmt(L"%.0f.ini", bend);
-    if (!readFile(s + L"SYS_" + g, t)) return "SysPara\\SYS_n.ini was not found in this folder.";
-    std::string e = parseSysIni(t, q);
-    if (!e.empty()) return "SYS file: " + e;
-    if (!readFile(s + L"wanfubiaoP_" + k, t) || !(e = parseTable(t, q.bendPos)).empty()) return "Bend table P: " + e;
-    if (!readFile(s + L"wanfubiaoN_" + k, t) || !(e = parseTable(t, q.bendNeg)).empty()) return "Bend table N: " + e;
-    if (readFile(s + L"pfjj_" + k, t) && !(e = parseSpacing(t, q.spacing)).empty()) return "Spacing table: " + e;
-    if (readFile(from + L"formtext.ini", t)) parseFormText(t, q);
+    std::string e;
+    if (named) {
+        Params edged = p;
+        if (!(e = readGroup(from, 0, bend, q)).empty() || !(e = readGroup(from, 1, bend, edged)).empty()) return e;
+        q.material = FLAT;
+        q.copyMaterial(edged);
+        what = fmt(L"flat strip: group 1, folded edge: group 2, bend table %.0f", bend + 1);
+    } else {
+        if (!(e = readGroup(from, group, bend, q)).empty()) return e;
+        q.material = FLAT;
+        q.copyMaterial(q);
+        what = fmt(L"parameter group %.0f for both kinds of strip, bend table %.0f", group + 1, bend + 1);
+    }
     p = q;
-    what = fmt(L"parameter group %.0f, bend table %.0f", group + 1, bend + 1);
     return "";
 }
 
@@ -565,7 +591,11 @@ static void put(const wchar_t* cls, const wchar_t* text, int id, int x, int y, i
     placed.push_back(p);
 }
 static void buildPanel() {
-    put(L"BUTTON", L"Open drawing...", ID_OPEN, 16, 24, 312, 30);
+    put(L"BUTTON", L"Open drawing...", ID_OPEN, 16, 24, 152, 30);
+    put(L"COMBOBOX", L"", ID_STRIP, 176, 28, 152, 120, CBS_DROPDOWNLIST | WS_VSCROLL);
+    SendDlgItemMessageW(wnd, ID_STRIP, CB_ADDSTRING, 0, (LPARAM)STRIP_NAME[FLAT]);
+    SendDlgItemMessageW(wnd, ID_STRIP, CB_ADDSTRING, 0, (LPARAM)STRIP_NAME[EDGED]);
+    SendDlgItemMessageW(wnd, ID_STRIP, CB_SETCURSEL, prm.material, 0);
     put(L"STATIC", L"Scale", 0, 16, 64, 50, 18);
     put(L"EDIT", L"1", ID_SCALE, 70, 61, 70, 22);
     put(L"STATIC", L"Offset mm", 0, 170, 64, 76, 18);
@@ -717,7 +747,7 @@ static void startJob() {
     if (!job.error.empty()) { info(wide(job.error), MB_ICONWARNING); return; }
     if (job.ops.empty()) { info(L"Select at least one contour: click on it in the drawing."); return; }
     if (!shown.homed) { info(L"Home the machine first.", MB_ICONWARNING); return; }
-    W s = fmt(L"Start %.0f piece(s), %.2f m of strip?\n\n", job.pieceStart.size(), (job.stripLength + prm[BEND_DIST] + prm.gap) / 1000);
+    W s = W(STRIP_NAME[prm.material]) + fmt(L": start %.0f piece(s), %.2f m?\n\n", job.pieceStart.size(), (job.stripLength + prm[BEND_DIST] + prm.gap) / 1000);
     if (!simulated) s += L"- The strip is in the rollers and reaches past the cutter.\n- The cover is closed and nobody reaches into the machine.\n- Compressed air is on.";
     if (!ask(s)) return;
     Command c(CMD_RUN);
@@ -809,7 +839,7 @@ static void command(int id) {
                 post(Command(CMD_AXIS_TO, AX_SWING, 180));
             break;
         case ID_HELPTEXT: info(HELP); break;
-        case ID_ABOUT: info(L"Dobosen Control 1.0\nfor the DBX-A130 / A130X with ADTECH ADT-8940A1 card\n\n" + cardInfo); break;
+        case ID_ABOUT: info(L"Dobosen Control 1.1\nfor the DBX-A130 / A130X with ADTECH ADT-8940A1 card\n\n" + cardInfo); break;
         case ID_ALL: if (editable()) { chosen.clear(); for (size_t i = 0; i < drawing.contours.size(); i++) chosen.push_back((int)i); replan(); } break;
         case ID_NONE: if (editable()) { chosen.clear(); replan(); } break;
         case ID_REVERSE: if (editable()) { for (size_t i = 0; i < chosen.size(); i++) doReverse(base.contours[chosen[i]], 0); rescale(); replan(); } break;
@@ -821,6 +851,13 @@ static void command(int id) {
             }
             rescale(); replan();
             break;
+        case ID_STRIP: {
+            int m = (int)SendDlgItemMessageW(wnd, ID_STRIP, CB_GETCURSEL, 0, 0);
+            Params q = prm;
+            q.setMaterial(m == EDGED ? EDGED : FLAT);
+            if (q.material != prm.material && (!editable() || !applySettings(q, wnd))) SendDlgItemMessageW(wnd, ID_STRIP, CB_SETCURSEL, prm.material, 0);
+            break;
+        }
         case ID_START: startJob(); break;
         case ID_PAUSE: if (shown.state == ST_PAUSED) ctl->pause(false); else if (jobRunning) ctl->pause(true); break;
         case ID_STOP: ctl->stop(); break;
@@ -902,7 +939,7 @@ static void tick() {
 static LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     switch (m) {
         case WM_SIZE: if (view) layout(); return 0;
-        case WM_GETMINMAXINFO: ((MINMAXINFO*)l)->ptMinTrackSize.x = 900; ((MINMAXINFO*)l)->ptMinTrackSize.y = 740; return 0;
+        case WM_GETMINMAXINFO: ((MINMAXINFO*)l)->ptMinTrackSize.x = 900; ((MINMAXINFO*)l)->ptMinTrackSize.y = 710; return 0;
         case WM_ERASEBKGND: return 1;
         case WM_PAINT: {
             PAINTSTRUCT ps;
@@ -991,6 +1028,10 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE, LPSTR, int show) {
     W startNote;
     std::string t, e;
     bool have = readFile(configPath(), t);
+    if (have && t.find("[other_material]") == std::string::npos) {   // written by version 1.0, folded edge only
+        MoveFileExW(configPath().c_str(), (configPath() + L".old").c_str(), MOVEFILE_REPLACE_EXISTING);
+        have = false;
+    }
     if (have && !(e = loadConfig(t, prm)).empty()) startNote = L"DobosenControl.ini has an error and was not used:\n" + wide(e);
     else if (!have && GetFileAttributesW((dir + L"SysPara").c_str()) != INVALID_FILE_ATTRIBUTES) {
         W what;
@@ -1012,7 +1053,7 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE, LPSTR, int show) {
     cardInfo = wide(ci);
     simulated = !card;
     if (simulated) card = new SimCard(realClock, prm);
-    logLine(0, "program start, " + ci + (simulated ? " - simulation" : ""));
+    logLine(0, "program start 1.1, Windows " + windowsVersion() + ", " + ci + (simulated ? " - simulation" : ""));
     if (simulated) startNote += (startNote.empty() ? L"" : L"\n\n") + cardInfo + L"\n\nThe program now runs as a SIMULATION. Nothing will move.";
     ctl = new Controller(*card, realClock, prm, logLine, 0);
 
@@ -1031,7 +1072,10 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE, LPSTR, int show) {
     RegisterClassW(&c);
     c.lpfnWndProc = viewProc; c.lpszClassName = L"DbxView"; c.hCursor = LoadCursor(0, IDC_CROSS); c.style = CS_HREDRAW | CS_VREDRAW;
     RegisterClassW(&c);
-    wnd = CreateWindowW(L"DbxMain", TITLE, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, 1180, 760, 0, buildMenu(), inst, 0);
+    RECT work;
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    wnd = CreateWindowW(L"DbxMain", TITLE, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, work.left, work.top,
+                        std::min(1180L, work.right - work.left), std::min(760L, work.bottom - work.top), 0, buildMenu(), inst, 0);
     buildPanel();
     view = CreateWindowW(L"DbxView", L"", WS_CHILD | WS_VISIBLE, 0, 0, 10, 10, wnd, 0, inst, 0);
     layout();

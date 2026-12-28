@@ -10,7 +10,7 @@ WINFLAGS = -std=c++11 -O2 -Wall -Wextra -DUNICODE -D_UNICODE -D_WIN32_WINNT=0x05
 all: dist/DobosenControl.exe
 
 # Each group runs as a separate process: make -j8 test
-GROUPS_ = settings original_job drawings inside_corners trajectory machine stop thread
+GROUPS_ = settings original_job drawings inside_corners materials trajectory machine stop thread
 test: $(GROUPS_:%=run_%)
 run_%: build/test_all
 	@./build/test_all $* > build/$*.log 2>&1; r=$$?; cat build/$*.log; exit $$r

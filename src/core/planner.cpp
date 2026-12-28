@@ -102,7 +102,7 @@ static Slot makeSlot(double x, double turn, int kind, int piece, const Params& p
     bool fromBack = s.back && p[SLOT_CTL] < .5;
     bool straight = (s.back ? p[BSWING_MODE] : p[FSWING_MODE]) > .5;
     if (straight) sw = 0;
-    sw = clampAbs(sw, fromBack ? p[BSWING_MAX] : p[FSWING_MAX]);
+    sw = clampAbs(sw, std::max(0., fromBack ? p[BSWING_MAX] : p[FSWING_MAX]));   // negative: no swing
     if (kind == SLOT_MID) { s.swing1 = sw; s.swing2 = -sw; }
     else {
         double e = kind == SLOT_START ? sw : -sw;

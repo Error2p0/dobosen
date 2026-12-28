@@ -1,4 +1,5 @@
 #include "params.h"
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -124,8 +125,9 @@ static const double DEFAULT_BEND[][2] = {
     {40, 15}, {41, 14}, {42, 13.6}, {43, 13.19}, {44, 13.09}, {45, 13}, {46, 11.8}, {47, 10.6},
     {48, 10}, {49, 9.5}, {50, 9}, {51, 8.5}, {52, 8}};
 
-Params::Params() : seq("PDNU"), offset(0.6), gap(20), spinUpMs(300), holesClockwise(0), cardNo(0) {
+Params::Params() : seq("PDNU"), offset(0.6), gap(20), spinUpMs(300), holesClockwise(0), cardNo(0), material(EDGED) {
     std::memcpy(v, DEFAULTS, sizeof v);
+    for (int i = 0; i < MATERIAL_FIELDS; i++) stash[i] = materialField(i);
     for (size_t i = 0; i < sizeof DEFAULT_BEND / sizeof DEFAULT_BEND[0]; i++)
         bendPos.push_back(std::make_pair(DEFAULT_BEND[i][0], DEFAULT_BEND[i][1]));
     bendNeg = bendPos;
@@ -133,6 +135,27 @@ Params::Params() : seq("PDNU"), offset(0.6), gap(20), spinUpMs(300), holesClockw
     spacing.push_back(std::make_pair(100., 2.));
     spacing.push_back(std::make_pair(240., 3.));
     spacing.push_back(std::make_pair(0., 4.));
+}
+
+static const ParamId MATERIAL_ID[] = {FSWING_MODE, FSWING_MAX, BSWING_MODE, BSWING_MAX, SLOT_CTL, DOWN_STROKE,
+                                      BACK_DOWN_STROKE, K_POSPAT, K_POSCONT, K_NEGPAT, K_NEGCONT};
+
+double& Params::materialField(int i) {
+    const int n = sizeof MATERIAL_ID / sizeof MATERIAL_ID[0];
+    return i < n ? v[MATERIAL_ID[i]] : i == n ? offset : holesClockwise;
+}
+const char* Params::materialKey(int i) {
+    const int n = sizeof MATERIAL_ID / sizeof MATERIAL_ID[0];
+    return i < n ? PARAM_INFO[MATERIAL_ID[i]].key : i == n ? "contour_offset" : "holes_clockwise";
+}
+void Params::setMaterial(int m) {
+    if (m == material) return;
+    for (int i = 0; i < MATERIAL_FIELDS; i++) std::swap(materialField(i), stash[i]);
+    material = m;
+}
+void Params::copyMaterial(const Params& from) {
+    Params f = from;
+    for (int i = 0; i < MATERIAL_FIELDS; i++) stash[i] = f.materialField(i);
 }
 
 double Params::bendAngle(double r, bool positive) const {
@@ -171,8 +194,8 @@ std::string Params::unsupported() const {
     if (v[MAX_BEND] <= 0 || v[MAX_BEND] > 120) return "max_bend is out of range.";
     if (v[DOWN_STROKE] < 0 || v[DOWN_STROKE] > 200 || v[BACK_DOWN_STROKE] < 0 || v[BACK_DOWN_STROKE] > 200)
         return "The slot depth (cutter lift angle) must be between 0 and 200 degrees.";
-    if (v[FSWING_MAX] < 0 || v[FSWING_MAX] > 90 || v[BSWING_MAX] < 0 || v[BSWING_MAX] > 90)
-        return "The maximum swing must be between 0 and 90 degrees.";
+    if (v[FSWING_MAX] < -90 || v[FSWING_MAX] > 90 || v[BSWING_MAX] < -90 || v[BSWING_MAX] > 90)
+        return "The maximum swing must not exceed 90 degrees.";
     bool down = false;
     for (size_t i = 0; i < seq.size(); i++) {
         if (!std::strchr("PNDU", seq[i]) || !seq[i]) return "The slot sequence may only contain P, N, D and U.";
@@ -296,6 +319,9 @@ std::string saveConfig(const Params& p) {
     }
     o << "contour_offset = " << p.offset << "\npiece_gap = " << p.gap
       << "\nspin_up_ms = " << p.spinUpMs << "\nholes_clockwise = " << p.holesClockwise << "\ncard_number = " << p.cardNo << "\n";
+    // Last key before the sections: files without it come from version 1.0.
+    o << "material = " << p.material << "\n[other_material]\n";
+    for (int i = 0; i < MATERIAL_FIELDS; i++) o << Params::materialKey(i) << " = " << p.stash[i] << "\n";
     putTable(o, "bend_positive", p.bendPos);
     putTable(o, "bend_negative", p.bendNeg);
     putTable(o, "spacing", p.spacing);
@@ -324,7 +350,12 @@ std::string loadConfig(const std::string& text, Params& p) {
         if (k == PARAM_INFO[SEQ].key) { q.seq = val; continue; }
         double d;
         if (!number(val, d)) return "Not a number: " + k;
+        if (section == "[other_material]") {
+            for (int j = 0; j < MATERIAL_FIELDS; j++) if (k == Params::materialKey(j)) q.stash[j] = d;
+            continue;
+        }
         if (k == "contour_offset") q.offset = d;
+        else if (k == "material") q.material = d > .5 ? EDGED : FLAT;
         else if (k == "piece_gap") q.gap = d;
         else if (k == "spin_up_ms") q.spinUpMs = d;
         else if (k == "holes_clockwise") q.holesClockwise = d;

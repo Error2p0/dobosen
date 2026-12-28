@@ -508,9 +508,16 @@ void Controller::execute(const Command& c) {
             case CMD_NONE: break;
         }
     } catch (const Abort& a) {
+        // State at the moment of the fault, for finding the cause from the log file.
+        refresh();
+        Status s = status();
+        char t[200];
+        std::sprintf(t, "  strip %.2f encoder %.2f bender %.2f lift %.2f swing %.2f inputs %06x outputs %02x",
+                     s.pos[1], s.encoder, s.pos[2], s.pos[3], s.pos[4], s.inputs, s.outputs);
         halt();
         jogHold = false;
         log((a.fault ? "FAULT: " : "") + a.why);
+        log(t);
         say(a.fault ? ST_FAULT : ST_IDLE, a.why);
     }
     pauseReq = false;
