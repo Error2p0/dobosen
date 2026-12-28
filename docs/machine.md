@@ -32,7 +32,7 @@ Settle, correct X from the encoder, clamp, swing to 0 (or 180 for the back), mot
 down, swing N, up. Motor off, swing back, release.
 
 Swing = (corner angle - blade angle 61) / 2, limited to 14.5. In a corner P = +swing and N = -swing. At the start of
-a piece both are -swing, at the end both +swing.
+a piece both are -swing, at the end both +swing. Mode 1 or a negative limit (flat strip, group 1) means no swing.
 
 ## Bend
 

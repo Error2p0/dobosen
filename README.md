@@ -5,7 +5,8 @@ Control program in English for the **Dobosen DBX-A130 / A130X** aluminium channe
 `弯字系统ADT_V237.exe` and uses the same PC, card, wiring and calibration.
 
 > **Not yet tried on the real machine.** It was tested against a simulated machine and against the last
-> job of the original program. Do the first run below step by step, with a hand at the red emergency stop.
+> job of the original program. The licence USB stick of the original program ("no jms" error) is not needed.
+> Do the first run below step by step, with a hand at the red emergency stop.
 
 ## Install
 
@@ -15,15 +16,33 @@ Control program in English for the **Dobosen DBX-A130 / A130X** aluminium channe
 4. Start `DobosenControl.exe`. It imports your calibration by itself and never changes the original files.
 
 At the bottom left it must say `Machine: ADT-8940A1 card ...`. If it says `SIMULATION`, the card was not
-found and nothing will move. Runs on Windows XP and later. Nothing has to be installed, but the card's
-driver has to be there (it is, if the original program works).
+found and nothing will move. The program says why when it starts; "driver is not installed" means the ADTECH
+driver from the USB stick (`B015-ADT-8940A1...`, the English setup) has to be installed again. Runs on Windows XP and later. Nothing has to be installed, but the card's
+driver has to be there (it is, if the original program ever ran on this PC).
 
-If the original program works only with one of the DLLs in `dll文件` (`XP\驱动3.0`, `XP\驱动6.0`, `Win7`),
-that same DLL must be the `8940A1.dll` in the folder.
+On Windows XP keep the `8940A1.dll` that is already in the folder (the same as `dll文件\XP\驱动3.0`). Only if
+the card is not found although the driver is installed, try the one from `XP\驱动6.0`.
+
+## Flat strip and folded edge strip
+
+Choose the strip at the top right. Each kind has its own slot, offset and bend strength settings, taken from
+the original program's groups 1 (平板, flat) and 2 (边带, strip with edge). Feed calibration and bend table are
+shared.
+
+| | Flat strip | Folded edge strip |
+|---|---|---|
+| Slot | straight, no cutter swing | cutter swings to suit the corner |
+| Contour offset | 0 mm | 0.6 mm |
+
+With a folded edge, make one letter with a hole (P, O) and look which way the edge points. If it is wrong on the
+hole, select the hole and press *Reverse direction*, or set *Holes* to 1 in the settings. The corners of the hole
+are then slotted from the back (step 9 below).
 
 ## First run on the machine
 
 Stop at the first step that behaves differently, and note what happened. `DobosenControl.log` records every step.
+
+Choose *Flat strip* first.
 
 1. **No strip, air on, cover closed.** Look at the lamps: pressing the machine's feed button lights *Button*.
 2. **Home machine.** Order: cutter up, clamp opens, swing, bender. Each must find its switch and stop.
@@ -44,7 +63,7 @@ Stop at the first step that behaves differently, and note what happened. `Dobose
 ## Daily use
 
 1. *Home machine* after switching on, after a stop and after a fault.
-2. Open a DXF or PLT (1 unit = 1 mm, otherwise set *Scale*).
+2. Choose the kind of strip. Open a DXF or PLT (1 unit = 1 mm, otherwise set *Scale*).
 3. Click the contours to make. The numbers show the order. Right-click sets the start point.
 4. Feed the strip until it reaches past the cutter, then *START*.
 5. *Pause* waits after the current step. *STOP* or *Esc* stops at once.
