@@ -8,41 +8,64 @@ Control program in English for the **Dobosen DBX-A130 / A130X** aluminium channe
 > job of the original program. The licence USB stick of the original program ("no jms" error) is not needed.
 > Do the first run below step by step, with a hand at the red emergency stop.
 
-## Install
+## Install (Windows 7 or XP)
 
-1. Make a copy of the original program's folder (`L-3B6D6BA8-Z`) as a backup.
-2. Copy `dist/DobosenControl.exe` into the original folder, next to `8940A1.dll` and `SysPara`.
+1. Copy the **whole** original folder (`L-3B6D6BA8-Z`, with all subfolders) from the USB stick to the PC.
+2. Copy `DobosenControl.exe` into that folder, next to `SysPara`.
 3. Close the original program. Never run both at the same time.
-4. Start `DobosenControl.exe`. It imports your calibration by itself and never changes the original files.
+4. Start `DobosenControl.exe` and allow it to run as administrator. The card's driver needs that.
+5. If the program says that the card driver is not installed, let it start the ADTECH setup (or run
+   `B015-ADT-8940A1...\ADT8940A1_setup(English for XP and WIN7).exe` as administrator). Click through it, accept the
+   driver warning, **restart the PC**, and start `DobosenControl.exe` again.
 
-At the bottom left it must say `Machine: ADT-8940A1 card ...`. If it says `SIMULATION`, the card was not
-found and nothing will move. The program says why when it starts; "driver is not installed" means the ADTECH
-driver from the USB stick (`B015-ADT-8940A1...`, the English setup) has to be installed again. Runs on Windows XP and later. Nothing has to be installed, but the card's
-driver has to be there (it is, if the original program ever ran on this PC).
+At the bottom left it must say `Machine: ADT-8940A1 card ...`. If it says `SIMULATION`, nothing will move, and the
+message at the start says why. *Help > About* and `DobosenControl.log` show the details.
 
-On Windows XP keep the `8940A1.dll` that is already in the folder (the same as `dll文件\XP\驱动3.0`). Only if
-the card is not found although the driver is installed, try the one from `XP\驱动6.0`.
+The calibration is imported by itself. The original files are never changed.
 
-## Flat strip and folded edge strip
+### Why the card needs the right files
 
-Choose the strip at the top right. Each kind has its own slot, offset and bend strength settings, taken from
-the original program's groups 1 (平板, flat) and 2 (边带, strip with edge). Feed calibration and bend table are
-shared.
+ADTECH has three versions of `8940A1.dll`, each with its own driver `adtcard.sys`: for XP, for Windows 7 32 bit and
+for Windows 7 64 bit. The `8940A1.dll` next to the original program is the one for XP; on Windows 7 it crashes any
+program with exception c0000096. This program looks through the folder and its subfolders and takes the one that
+fits (`dll...\Win7\8940A1.dll`), so the files can stay where they are. The matching driver comes from the setup.
 
-| | Flat strip | Folded edge strip |
-|---|---|---|
-| Slot | straight, no cutter swing | cutter swings to suit the corner |
-| Contour offset | 0 mm | 0.6 mm |
+## Strip and cut settings
+
+Press **Settings...** at the top right. Every kind of strip has its own settings; choose the strip in the list next
+to the button. *New strip...* copies the present one, so make one for each material you use, for example
+"Flat 0.8 x 80". *Flat strip* and *Folded edge strip* come from the original program (groups 1 and 2).
+
+| Setting | What it does |
+|---|---|
+| Thickness | Places the strip beside the line (see *Strip lies*). |
+| Width (letter depth) | The program warns if the cutter does not travel far enough for it. The guides are set by hand. |
+| Strip lies | Outside, on or inside the drawn line. Fills in the offset from the thickness. |
+| Offset from the line | The same as a number. |
+| Extra length per corner | If finished letters are too small or too large by the same amount at every corner. |
+| Feed speed | Slower if the strip slips. |
+| Cutter travel (down) | How far the cutter moves down across the strip. 178 mm reaches across every width. |
+| Cutting speed (down) | Slower for thick or hard material, or if the slot is rough. |
+| Passes per slot | Repeats the cut. It does not get deeper, only cleaner. |
+| Slot corners sharper than | Corners below this angle are bent instead of slotted. |
+| Swing the cutter | Opens the slot wider for sharp corners. Off for flat strip, as delivered. |
+| Inside corners | Slotted from the back (the cutter turns by 180 degrees) or from the front. |
+| Holes run | Which way round holes are made. Matters for strip with a folded edge. |
+| Bend strength | More than 100 % bends tighter. Best worked out with a test arc. |
+
+**Cut depth has no motor on this machine.** How deep the cutter goes into the metal is set by hand on the cutter.
+Set it for every thickness: cut a *Test slot*, fold it, adjust. A thin skin must remain that folds without breaking.
+
+*Settings > All machine settings (experts)* has the rest: motor scales, speeds, backlash, distance to the bender.
 
 With a folded edge, make one letter with a hole (P, O) and look which way the edge points. If it is wrong on the
-hole, select the hole and press *Reverse direction*, or set *Holes* to 1 in the settings. The corners of the hole
-are then slotted from the back (step 9 below).
+hole, change *Holes run*. The corners of the hole are then slotted from the back (step 9 below).
 
 ## First run on the machine
 
 Stop at the first step that behaves differently, and note what happened. `DobosenControl.log` records every step.
 
-Choose *Flat strip* first.
+Choose *Flat strip* first and enter its thickness and width under *Settings...*.
 
 1. **No strip, air on, cover closed.** Look at the lamps: pressing the machine's feed button lights *Button*.
 2. **Home machine.** Order: cutter up, clamp opens, swing, bender. Each must find its switch and stop.
@@ -51,14 +74,14 @@ Choose *Flat strip* first.
 4. **Move bender** to 20, then -20, then 0. Check that both directions look right.
 5. **Put a strip in**, feed 500 mm and measure. The *Encoder* value should agree. If the length is wrong:
    *Settings > Calibrate feed*.
-6. **Test slot.** Check the depth. Depth is *Slot depth, front* in the settings (178 = full stroke).
-7. **Test > Test arc**, radius 50. Compare with a drawn circle. If the bend is too weak or too strong, change
-   *Bend strength (continuous)* in small steps (0.95, 1.05), or edit the bend table.
+6. **Test slot.** Fold it. If it does not fold cleanly or breaks, adjust the cutter depth by hand and repeat.
+7. **Test > Test arc, left bend**, radius 50. Measure the arc on a drawn circle, then *Test > Enter test arc result*:
+   the program corrects the bend strength. Make another arc to check. Then the same with *right bend*.
 8. **A square of 100 x 100 mm**, then a letter with curves.
 9. **Inside corners** (purple dots) turn the cutter head by 180 degrees to cut from the back. The original
    program does this with your settings, but your last job did not contain one. Try
    *Test > Turn cutter to the back* without a strip first. If the head cannot turn, set
-   *Inside corners* to 1 (cut from the front).
+   *Inside corners* to *from the front*.
 
 ## Daily use
 

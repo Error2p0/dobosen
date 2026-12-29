@@ -25,7 +25,7 @@ enum OpType {
     OP_CLAMP, OP_UNCLAMP,
     OP_SPINDLE_ON, OP_SPINDLE_OFF,
     OP_SWING,         // a = cutter swing, deg
-    OP_LIFT,          // a = cutter lift, deg (0 = up)
+    OP_LIFT,          // a = cutter down, mm (0 = up)
     OP_DWELL,         // a = ms
     OP_PAUSE          // a = s, time to take the finished piece away
 };

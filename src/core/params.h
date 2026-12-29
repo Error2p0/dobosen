@@ -27,8 +27,12 @@ extern const ParamInfo PARAM_INFO[PARAM_COUNT];
 
 typedef std::vector<std::pair<double, double> > Table;
 
-enum Material { FLAT = 0, EDGED = 1 };   // flat strip; strip with a folded edge
-const int MATERIAL_FIELDS = 13;
+// Settings kept separately for every kind of strip.
+const int PROFILE_FIELDS = 20;
+struct Profile {
+    std::string name;             // UTF-8
+    double f[PROFILE_FIELDS];
+};
 
 struct Params {
     double v[PARAM_COUNT];
@@ -41,17 +45,21 @@ struct Params {
     double spinUpMs;      // wait after switching the cutter motor on
     double holesClockwise; // 1 = run holes the other way round, slotted from the back
     int cardNo;
-    int material;         // Material the values above are for
-    double stash[MATERIAL_FIELDS];   // the values of the other material
+    double thickness, width;      // of the strip, mm; 0 = not entered
+    double cutSpeed;              // cutter down through the strip, mm/min
+    double cornerComp;            // extra strip per corner, mm
+    std::vector<Profile> profiles;
+    int current;                  // the profile the values above belong to
 
     Params();
     double operator[](ParamId id) const { return v[id]; }
 
-    // Settings that differ between the two kinds of strip (slots, bend strength, offset).
-    double& materialField(int i);
-    static const char* materialKey(int i);
-    void setMaterial(int m);              // swaps those settings
-    void copyMaterial(const Params& from); // takes the other material's settings from there
+    double& profileField(int i);
+    static const char* profileKey(int i);
+    void storeProfile();                         // values in use -> profiles[current]
+    void selectProfile(int i);
+    void addProfile(const std::string& name);    // copy of the values in use, becomes current
+    void removeProfile(int i);                   // the last one stays
 
     // Bender angle, without backlash, for a radius. Clamped to the table.
     double bendAngle(double radius, bool positive) const;
@@ -69,4 +77,6 @@ std::string parseSpacing(const std::string& text, Table& t);
 void parseFormText(const std::string& text, Params& p);
 
 std::string saveConfig(const Params& p);
+// Corrects the bend strength after a test arc: wanted radius against measured radius.
+std::string applyArcResult(Params& p, double wanted, double got, bool positive);
 std::string loadConfig(const std::string& text, Params& p);

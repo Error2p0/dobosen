@@ -30,7 +30,7 @@ build/app.res: src/gui/app.rc src/gui/app.manifest
 dist/DobosenControl.exe: src/gui/main.cpp src/machine/adtcard.cpp src/machine/xpcompat.cpp $(CORE) $(MACH) $(HDRS) build/app.res
 	mkdir -p dist
 	$(WINCXX) $(WINFLAGS) src/gui/main.cpp src/machine/adtcard.cpp src/machine/xpcompat.cpp $(CORE) $(MACH) build/app.res \
-	  -lcomctl32 -lcomdlg32 -lgdi32 -luser32 -lshell32 -lwinmm -o $@
+	  -lcomctl32 -lcomdlg32 -lgdi32 -luser32 -lshell32 -lwinmm -ladvapi32 -o $@
 
 .PHONY: all test
 
@@ -38,3 +38,8 @@ dist/DobosenControl.exe: src/gui/main.cpp src/machine/adtcard.cpp src/machine/xp
 build/fake/8940A1.dll: tests/fake_8940A1.cpp src/machine/simcard.cpp src/core/params.cpp $(HDRS)
 	mkdir -p build/fake
 	$(WINCXX) -std=c++11 -O1 -shared -static -Wl,--kill-at tests/fake_8940A1.cpp src/machine/simcard.cpp src/core/params.cpp -o $@
+
+# The same with a forbidden instruction in the initialisation, like the XP version on Windows 7.
+build/fake/crash.dll: tests/fake_crash.cpp
+	mkdir -p build/fake
+	$(WINCXX) -O1 -shared -static -Wl,--kill-at $< -o $@

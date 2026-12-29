@@ -39,13 +39,13 @@ const ParamInfo PARAM_INFO[PARAM_COUNT] = {
     {"y_home_offset", "Bender: home offset", "deg"},
     {"y_home_offset_speed", "Bender: home offset speed", "deg/min"},
     {"y_auto_speed", "Bender: automatic speed", "deg/min"},
-    {"z_pulses_per_deg", "Cutter lift: pulses per degree", "p/deg"},
-    {"z_home_speed", "Cutter lift: home speed", "deg/min"},
-    {"z_manual_speed", "Cutter lift: manual speed", "deg/min"},
-    {"z_acc", "Cutter lift: acceleration", ""},
-    {"z_home_offset", "Cutter lift: home offset", "deg"},
-    {"z_home_offset_speed", "Cutter lift: home offset speed", "deg/min"},
-    {"z_auto_speed", "Cutter lift: automatic speed", "deg/min"},
+    {"z_pulses_per_mm", "Cutter up/down: pulses per mm", "p/mm"},
+    {"z_home_speed", "Cutter up/down: home speed", "mm/min"},
+    {"z_manual_speed", "Cutter up/down: manual speed", "mm/min"},
+    {"z_acc", "Cutter up/down: acceleration", ""},
+    {"z_home_offset", "Cutter up/down: home offset", "mm"},
+    {"z_home_offset_speed", "Cutter up/down: home offset speed", "mm/min"},
+    {"z_auto_speed", "Cutter up/down: automatic speed", "mm/min"},
     {"a_pulses_per_deg", "Cutter swing: pulses per degree", "p/deg"},
     {"a_home_speed", "Cutter swing: home speed", "deg/min"},
     {"a_manual_speed", "Cutter swing: manual speed", "deg/min"},
@@ -55,10 +55,10 @@ const ParamInfo PARAM_INFO[PARAM_COUNT] = {
     {"a_auto_speed", "Cutter swing: automatic speed", "deg/min"},
     {"blade_angle", "Cutter blade angle", "deg"},
     {"cutter_rotate_control", "Cutter rotate control", ""},
-    {"updown_control", "Cutter lift type (1 = motor)", ""},
+    {"updown_control", "Cutter up/down type (1 = motor)", ""},
     {"detect", "Cutter position detect", ""},
     {"detect_delay", "Cutter detect delay", "ms"},
-    {"down_stroke", "Slot depth, front (lift angle)", "deg"},
+    {"down_stroke", "Cutter travel across the strip, front slots", "mm"},
     {"front_swing_mode", "Front slots: 0 = swing, 1 = straight", ""},
     {"front_swing_max", "Front slots: max swing", "deg"},
     {"slot_control", "Inside corners: 0 = from back, 1 = from front", ""},
@@ -81,7 +81,7 @@ const ParamInfo PARAM_INFO[PARAM_COUNT] = {
     {"bend_distance", "Distance cutter to bender", "mm"},
     {"bender_delay", "Bender in/out delay", "ms"},
     {"encoder_pulses_per_mm", "Encoder: pulses per mm", "p/mm"},
-    {"back_down_stroke", "Slot depth, back (lift angle)", "deg"},
+    {"back_down_stroke", "Cutter travel across the strip, back slots", "mm"},
     {"pos_arc_corr", "Arc length correction +", ""},
     {"neg_arc_corr", "Arc length correction -", ""},
     {"pause_s", "Pause between pieces", "s"},
@@ -125,9 +125,10 @@ static const double DEFAULT_BEND[][2] = {
     {40, 15}, {41, 14}, {42, 13.6}, {43, 13.19}, {44, 13.09}, {45, 13}, {46, 11.8}, {47, 10.6},
     {48, 10}, {49, 9.5}, {50, 9}, {51, 8.5}, {52, 8}};
 
-Params::Params() : seq("PDNU"), offset(0.6), gap(20), spinUpMs(300), holesClockwise(0), cardNo(0), material(EDGED) {
+Params::Params() : seq("PDNU"), offset(0.6), gap(20), spinUpMs(300), holesClockwise(0), cardNo(0),
+      thickness(0), width(0), cutSpeed(20000), cornerComp(0), current(0) {
     std::memcpy(v, DEFAULTS, sizeof v);
-    for (int i = 0; i < MATERIAL_FIELDS; i++) stash[i] = materialField(i);
+
     for (size_t i = 0; i < sizeof DEFAULT_BEND / sizeof DEFAULT_BEND[0]; i++)
         bendPos.push_back(std::make_pair(DEFAULT_BEND[i][0], DEFAULT_BEND[i][1]));
     bendNeg = bendPos;
@@ -137,25 +138,42 @@ Params::Params() : seq("PDNU"), offset(0.6), gap(20), spinUpMs(300), holesClockw
     spacing.push_back(std::make_pair(0., 4.));
 }
 
-static const ParamId MATERIAL_ID[] = {FSWING_MODE, FSWING_MAX, BSWING_MODE, BSWING_MAX, SLOT_CTL, DOWN_STROKE,
-                                      BACK_DOWN_STROKE, K_POSPAT, K_POSCONT, K_NEGPAT, K_NEGCONT};
+static const ParamId PROFILE_ID[] = {FSWING_MODE, FSWING_MAX, BSWING_MODE, BSWING_MAX, SLOT_CTL, DOWN_STROKE,
+                                     BACK_DOWN_STROKE, K_POSPAT, K_POSCONT, K_NEGPAT, K_NEGCONT, TIMES, SLOT_ANG, X_AUTOV};
+static const int PROFILE_IDS = sizeof PROFILE_ID / sizeof PROFILE_ID[0];
 
-double& Params::materialField(int i) {
-    const int n = sizeof MATERIAL_ID / sizeof MATERIAL_ID[0];
-    return i < n ? v[MATERIAL_ID[i]] : i == n ? offset : holesClockwise;
+double& Params::profileField(int i) {
+    if (i < PROFILE_IDS) return v[PROFILE_ID[i]];
+    double* own[] = {&offset, &holesClockwise, &thickness, &width, &cutSpeed, &cornerComp};
+    return *own[i - PROFILE_IDS];
 }
-const char* Params::materialKey(int i) {
-    const int n = sizeof MATERIAL_ID / sizeof MATERIAL_ID[0];
-    return i < n ? PARAM_INFO[MATERIAL_ID[i]].key : i == n ? "contour_offset" : "holes_clockwise";
+const char* Params::profileKey(int i) {
+    static const char* own[] = {"contour_offset", "holes_clockwise", "thickness", "width", "cut_speed", "corner_length_correction"};
+    return i < PROFILE_IDS ? PARAM_INFO[PROFILE_ID[i]].key : own[i - PROFILE_IDS];
 }
-void Params::setMaterial(int m) {
-    if (m == material) return;
-    for (int i = 0; i < MATERIAL_FIELDS; i++) std::swap(materialField(i), stash[i]);
-    material = m;
+void Params::storeProfile() {
+    if (profiles.empty()) { Profile p; p.name = "Strip"; profiles.push_back(p); current = 0; }
+    for (int i = 0; i < PROFILE_FIELDS; i++) profiles[current].f[i] = profileField(i);
 }
-void Params::copyMaterial(const Params& from) {
-    Params f = from;
-    for (int i = 0; i < MATERIAL_FIELDS; i++) stash[i] = f.materialField(i);
+void Params::selectProfile(int n) {
+    storeProfile();
+    if (n < 0 || n >= (int)profiles.size()) return;
+    current = n;
+    for (int i = 0; i < PROFILE_FIELDS; i++) profileField(i) = profiles[n].f[i];
+}
+void Params::addProfile(const std::string& name) {
+    storeProfile();
+    Profile p = profiles[current];
+    p.name = name;
+    profiles.push_back(p);
+    current = (int)profiles.size() - 1;
+}
+void Params::removeProfile(int n) {
+    if (profiles.size() < 2 || n < 0 || n >= (int)profiles.size()) return;
+    storeProfile();
+    profiles.erase(profiles.begin() + n);
+    current = std::min(n, (int)profiles.size() - 1);
+    for (int i = 0; i < PROFILE_FIELDS; i++) profileField(i) = profiles[current].f[i];
 }
 
 double Params::bendAngle(double r, bool positive) const {
@@ -193,9 +211,12 @@ std::string Params::unsupported() const {
     if (!(v[XK] > 0) || !(v[YK] > 0)) return "Drawing correction factors must be greater than zero.";
     if (v[MAX_BEND] <= 0 || v[MAX_BEND] > 120) return "max_bend is out of range.";
     if (v[DOWN_STROKE] < 0 || v[DOWN_STROKE] > 200 || v[BACK_DOWN_STROKE] < 0 || v[BACK_DOWN_STROKE] > 200)
-        return "The slot depth (cutter lift angle) must be between 0 and 200 degrees.";
+        return "The cutter travel must be between 0 and 200 mm.";
     if (v[FSWING_MAX] < -90 || v[FSWING_MAX] > 90 || v[BSWING_MAX] < -90 || v[BSWING_MAX] > 90)
         return "The maximum swing must not exceed 90 degrees.";
+    if (!(cutSpeed > 0)) return "The cutting speed must be greater than zero.";
+    if (thickness < 0 || width < 0) return "Thickness and width cannot be negative.";
+    if (std::fabs(cornerComp) > 5) return "The length correction per corner must not exceed 5 mm.";
     bool down = false;
     for (size_t i = 0; i < seq.size(); i++) {
         if (!std::strchr("PNDU", seq[i]) || !seq[i]) return "The slot sequence may only contain P, N, D and U.";
@@ -214,6 +235,8 @@ std::vector<std::string> Params::warnings() const {
                                    BACK2FRONT_ANG, PRESS_ENC, PAT_ENC, ROT_CTL};
     for (size_t i = 0; i < sizeof zero / sizeof zero[0]; i++)
         if (v[zero[i]] != 0) w.push_back(std::string("Setting ignored: ") + PARAM_INFO[zero[i]].label);
+    if (width > 0 && v[DOWN_STROKE] < width) w.push_back("The cutter travel is shorter than the strip is wide: the slot will not go all the way through.");
+    if (width > 130) w.push_back("The strip is wider than the 130 mm this machine is built for.");
     return w;
 }
 
@@ -308,20 +331,26 @@ static void putTable(std::ostringstream& o, const char* name, const Table& t) {
     for (size_t i = 0; i < t.size(); i++) o << t[i].first << ", " << t[i].second << "\n";
 }
 
-std::string saveConfig(const Params& p) {
+std::string saveConfig(const Params& now) {
+    Params p = now;
+    p.storeProfile();
     std::ostringstream o;
     o.precision(15);
     o << "[settings]\n";
     for (int i = 0; i < PARAM_COUNT; i++) {
+        bool own = false;   // written with the profiles
+        for (int k = 0; k < PROFILE_IDS; k++) if (PROFILE_ID[k] == i) own = true;
+        if (own) continue;
         o << PARAM_INFO[i].key << " = ";
         if (i == SEQ) o << p.seq; else o << p.v[i];
         o << "\n";
     }
-    o << "contour_offset = " << p.offset << "\npiece_gap = " << p.gap
-      << "\nspin_up_ms = " << p.spinUpMs << "\nholes_clockwise = " << p.holesClockwise << "\ncard_number = " << p.cardNo << "\n";
-    // Last key before the sections: files without it come from version 1.0.
-    o << "material = " << p.material << "\n[other_material]\n";
-    for (int i = 0; i < MATERIAL_FIELDS; i++) o << Params::materialKey(i) << " = " << p.stash[i] << "\n";
+    o << "piece_gap = " << p.gap << "\nspin_up_ms = " << p.spinUpMs << "\ncard_number = " << p.cardNo
+      << "\ncurrent_profile = " << p.current << "\n";
+    for (size_t k = 0; k < p.profiles.size(); k++) {
+        o << "[profile]\nname = " << p.profiles[k].name << "\n";
+        for (int i = 0; i < PROFILE_FIELDS; i++) o << Params::profileKey(i) << " = " << p.profiles[k].f[i] << "\n";
+    }
     putTable(o, "bend_positive", p.bendPos);
     putTable(o, "bend_negative", p.bendNeg);
     putTable(o, "spacing", p.spacing);
@@ -333,14 +362,32 @@ static std::string trim(const std::string& s) {
     return a == std::string::npos ? "" : s.substr(a, b - a + 1);
 }
 
+static bool setProfileField(Profile& p, const std::string& k, double d) {
+    for (int i = 0; i < PROFILE_FIELDS; i++) if (k == Params::profileKey(i)) { p.f[i] = d; return true; }
+    return false;
+}
+
 std::string loadConfig(const std::string& text, Params& p) {
     Params q = p;
+    q.profiles.clear();
+    q.current = 0;
+    q.storeProfile();
+    const Profile blank = q.profiles[0];
+    q.profiles.clear();
+    // Files of versions 1.1 and 1.2 hold one kind of strip in [settings], the other in [other_material].
+    Profile first = blank, other = blank;
+    int material = 0;
+    bool given[PROFILE_FIELDS] = {false};
     std::vector<std::string> l = lines(text);
     std::string section, tables[3];
     for (size_t i = 0; i < l.size(); i++) {
         std::string s = trim(l[i]);
         if (s[0] == ';') continue;
-        if (s[0] == '[') { section = s; continue; }
+        if (s[0] == '[') {
+            section = s;
+            if (s == "[profile]") q.profiles.push_back(blank);
+            continue;
+        }
         if (section == "[bend_positive]") { tables[0] += s + "\n"; continue; }
         if (section == "[bend_negative]") { tables[1] += s + "\n"; continue; }
         if (section == "[spacing]") { tables[2] += s + "\n"; continue; }
@@ -348,24 +395,49 @@ std::string loadConfig(const std::string& text, Params& p) {
         if (eq == std::string::npos) return "Bad line: " + s;
         std::string k = trim(s.substr(0, eq)), val = trim(s.substr(eq + 1));
         if (k == PARAM_INFO[SEQ].key) { q.seq = val; continue; }
+        if (section == "[profile]" && k == "name") { q.profiles.back().name = val; continue; }
         double d;
         if (!number(val, d)) return "Not a number: " + k;
+        if (section == "[profile]") { setProfileField(q.profiles.back(), k, d); continue; }
         if (section == "[other_material]") {
-            for (int j = 0; j < MATERIAL_FIELDS; j++) if (k == Params::materialKey(j)) q.stash[j] = d;
+            for (int j = 0; j < PROFILE_FIELDS; j++) if (k == Params::profileKey(j)) { other.f[j] = d; given[j] = true; }
             continue;
         }
-        if (k == "contour_offset") q.offset = d;
-        else if (k == "material") q.material = d > .5 ? EDGED : FLAT;
-        else if (k == "piece_gap") q.gap = d;
+        if (k == "z_pulses_per_deg") k = PARAM_INFO[Z_PPU].key;   // name up to 1.2
+        if (setProfileField(first, k, d)) continue;
+        if (k == "piece_gap") q.gap = d;
         else if (k == "spin_up_ms") q.spinUpMs = d;
-        else if (k == "holes_clockwise") q.holesClockwise = d;
         else if (k == "card_number") q.cardNo = (int)d;
+        else if (k == "current_profile") q.current = (int)d;
+        else if (k == "material") material = d > .5;
         else for (int j = 0; j < PARAM_COUNT; j++) if (k == PARAM_INFO[j].key) q.v[j] = d;
     }
+    if (q.profiles.empty()) {
+        for (int j = 0; j < PROFILE_FIELDS; j++) if (!given[j]) other.f[j] = first.f[j];
+        if (material) std::swap(first, other);
+        first.name = "Flat strip";
+        other.name = "Folded edge strip";
+        q.profiles.push_back(first);
+        q.profiles.push_back(other);
+        q.current = material;
+    }
+    if (q.current < 0 || q.current >= (int)q.profiles.size()) q.current = 0;
+    for (int i = 0; i < PROFILE_FIELDS; i++) q.profileField(i) = q.profiles[q.current].f[i];
     std::string e;
     if (!tables[0].empty() && !(e = parseTable(tables[0], q.bendPos)).empty()) return e;
     if (!tables[1].empty() && !(e = parseTable(tables[1], q.bendNeg)).empty()) return e;
     if (!tables[2].empty() && !(e = parseSpacing(tables[2], q.spacing)).empty()) return e;
     p = q;
+    return "";
+}
+
+std::string applyArcResult(Params& p, double wanted, double got, bool positive) {
+    const Table& t = positive ? p.bendPos : p.bendNeg;
+    if (!(got > 0) || wanted < t.back().second || wanted > t.front().second || got < t.back().second || got > t.front().second)
+        return "Both radii must lie within the bend table.";
+    double f = p.bendAngle(wanted, positive) / p.bendAngle(got, positive);
+    if (f < 0.7 || f > 1.4) return "The difference is too large for a correction. Check that the strip was gripped and measure again.";
+    p.v[positive ? K_POSCONT : K_NEGCONT] *= f;
+    p.v[positive ? K_POSPAT : K_NEGPAT] *= f;
     return "";
 }
