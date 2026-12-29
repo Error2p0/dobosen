@@ -3,12 +3,15 @@
 #include "../core/planner.h"
 #include "../machine/controller.h"
 #include "../machine/simcard.h"
+#include "ui.h"
 #include <windows.h>
 #include <windowsx.h>
 #include <commctrl.h>
 #include <commdlg.h>
 #include <shellapi.h>
 #include <mmsystem.h>
+#include <objidl.h>
+#include <gdiplus.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -71,12 +74,12 @@ enum {
     ID_BUTTONS, ID_TESTARC, ID_TESTARCR, ID_ARCRESULT, ID_SWING0, ID_SWING180, ID_HELPTEXT, ID_ABOUT,
     ID_SCALE = 200, ID_OFFSET, ID_GAP, ID_COPIES, ID_ALL, ID_NONE, ID_REVERSE, ID_NEXTSTART,
     ID_START, ID_PAUSE, ID_STOP, ID_HOME, ID_JOGF, ID_JOGB, ID_DIST, ID_FEEDBY, ID_RETRACT, ID_CLAMP,
-    ID_SPINDLE, ID_ANGLE, ID_BEND, ID_TESTSLOT, ID_STRIP, ID_STRIPSET
+    ID_SPINDLE, ID_ANGLE, ID_BEND, ID_TESTSLOT, ID_STRIP, ID_STRIPSET, ID_TESTS, ID_MORE
 };
 static const wchar_t* TITLE = L"Dobosen Control";
 static HINSTANCE inst;
 static HWND wnd, view;
-static HFONT font, bold, big;
+static HMENU testMenu, moreMenu;
 static Params prm;
 static RealClock realClock;
 static Card* card;
@@ -90,7 +93,7 @@ static Job job;
 static std::vector<ControlPath> jobPaths;
 static int copies = 1;
 static Status shown;
-static bool jobRunning;
+static bool jobRunning, pausing;     // pausing: asked for, waiting for the step to end
 static double lastFeed, encBefore;
 static bool buttonsOn = true;
 
@@ -101,8 +104,11 @@ static void logLine(void*, const std::string& s) {
     fprintf(logFile, "%04d-%02d-%02d %02d:%02d:%02d  %s\r\n", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, s.c_str());
     fflush(logFile);
 }
-static void info(const W& s, UINT icon = MB_ICONINFORMATION) { MessageBoxW(wnd, s.c_str(), TITLE, MB_OK | icon); }
-static bool ask(const W& s) { return MessageBoxW(wnd, s.c_str(), TITLE, MB_YESNO | MB_ICONQUESTION) == IDYES; }
+static void tell(HWND owner, const W& s, UINT icon = MB_ICONINFORMATION) {
+    ui::message(owner, s, icon == MB_ICONERROR ? ui::PROBLEM : icon == MB_ICONWARNING ? ui::WARNING : ui::INFO);
+}
+static void info(const W& s, UINT icon = MB_ICONINFORMATION) { tell(wnd, s, icon); }
+static bool ask(const W& s, const W& yes = L"Yes", const W& no = L"Cancel") { return ui::message(wnd, s, ui::QUESTION, yes, no); }
 static bool post(const Command& c) {
     if (ctl->post(c)) return true;
     MessageBeep(MB_ICONWARNING);
@@ -136,58 +142,7 @@ static void replan() {
 
 // --------------------------------------------------------------- input dialog
 
-struct Prompt { W title, text, value; bool ok; HWND edit; };
-static LRESULT CALLBACK promptProc(HWND h, UINT m, WPARAM w, LPARAM l) {
-    Prompt* p = (Prompt*)GetWindowLongPtrW(h, GWLP_USERDATA);
-    if (m == WM_COMMAND && (LOWORD(w) == IDOK || LOWORD(w) == IDCANCEL)) {
-        if (LOWORD(w) == IDOK) {
-            wchar_t b[256];
-            GetWindowTextW(p->edit, b, 256);
-            p->value = b;
-            p->ok = true;
-        }
-        DestroyWindow(h);
-        return 0;
-    }
-    if (m == WM_CLOSE) { DestroyWindow(h); return 0; }
-    return DefWindowProcW(h, m, w, l);
-}
-static bool prompt(HWND owner, const W& title, const W& text, W& value) {
-    static bool reg = false;
-    if (!reg) {
-        WNDCLASSW c = {};
-        c.lpfnWndProc = promptProc; c.hInstance = inst; c.lpszClassName = L"DbxPrompt";
-        c.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1); c.hCursor = LoadCursor(0, IDC_ARROW);
-        RegisterClassW(&c);
-        reg = true;
-    }
-    Prompt p = {title, text, value, false, 0};
-    RECT r;
-    GetWindowRect(owner, &r);
-    HWND h = CreateWindowExW(WS_EX_DLGMODALFRAME, L"DbxPrompt", title.c_str(), WS_POPUP | WS_CAPTION | WS_SYSMENU,
-                             (r.left + r.right) / 2 - 210, (r.top + r.bottom) / 2 - 90, 420, 190, owner, 0, inst, 0);
-    SetWindowLongPtrW(h, GWLP_USERDATA, (LONG_PTR)&p);
-    HWND s = CreateWindowW(L"STATIC", text.c_str(), WS_CHILD | WS_VISIBLE, 14, 12, 380, 66, h, 0, inst, 0);
-    p.edit = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", value.c_str(), WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL, 14, 82, 380, 24, h, 0, inst, 0);
-    HWND a = CreateWindowW(L"BUTTON", L"OK", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, 214, 118, 85, 28, h, (HMENU)IDOK, inst, 0);
-    HWND b = CreateWindowW(L"BUTTON", L"Cancel", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 309, 118, 85, 28, h, (HMENU)IDCANCEL, inst, 0);
-    HWND all[] = {s, p.edit, a, b};
-    for (int i = 0; i < 4; i++) SendMessageW(all[i], WM_SETFONT, (WPARAM)font, 0);
-    EnableWindow(owner, FALSE);
-    ShowWindow(h, SW_SHOW);
-    SetFocus(p.edit);
-    SendMessageW(p.edit, EM_SETSEL, 0, -1);
-    MSG m;
-    while (IsWindow(h)) {
-        if (GetMessageW(&m, 0, 0, 0) <= 0) { PostQuitMessage(0); break; }
-        if (!IsDialogMessageW(h, &m)) { TranslateMessage(&m); DispatchMessageW(&m); }
-        if (!IsWindow(h)) break;
-    }
-    EnableWindow(owner, TRUE);
-    SetForegroundWindow(owner);
-    value = p.value;
-    return p.ok;
-}
+static bool prompt(HWND owner, const W& title, const W& text, W& value) { return ui::prompt(owner, title, text, value); }
 static bool toNumber(W s, double& d) {
     for (size_t i = 0; i < s.size(); i++) if (s[i] == L',') s[i] = L'.';
     wchar_t* e;
@@ -199,17 +154,16 @@ static bool promptNumber(HWND owner, const W& title, const W& text, double& d) {
     W v = fmt(L"%.6g", d);
     while (prompt(owner, title, text, v)) {
         if (toNumber(v, d)) return true;
-        info(L"Please enter a number.", MB_ICONWARNING);
+        tell(owner, L"Please enter a number.", MB_ICONWARNING);
     }
     return false;
 }
 
 static void rescale();
 static void showProfiles() {
-    SendDlgItemMessageW(wnd, ID_STRIP, CB_RESETCONTENT, 0, 0);
-    for (size_t i = 0; i < prm.profiles.size(); i++)
-        SendDlgItemMessageW(wnd, ID_STRIP, CB_ADDSTRING, 0, (LPARAM)fromUtf8(prm.profiles[i].name).c_str());
-    SendDlgItemMessageW(wnd, ID_STRIP, CB_SETCURSEL, prm.current, 0);
+    std::vector<W> n;
+    for (size_t i = 0; i < prm.profiles.size(); i++) n.push_back(fromUtf8(prm.profiles[i].name));
+    ui::options(GetDlgItem(wnd, ID_STRIP), n, prm.current);
 }
 
 // ------------------------------------------------------------------- settings
@@ -222,12 +176,12 @@ static bool saveSettings() {
 }
 static bool applySettings(const Params& p, HWND owner) {
     std::string e = p.unsupported();
-    if (!e.empty()) { MessageBoxW(owner, wide(e).c_str(), TITLE, MB_OK | MB_ICONWARNING); return false; }
+    if (!e.empty()) { tell(owner, wide(e), MB_ICONWARNING); return false; }
     Params n = p;
     n.storeProfile();
     Command c(CMD_PARAMS);
     c.params = n;
-    if (!post(c)) { MessageBoxW(owner, L"The machine is busy. Try again when it has stopped.", TITLE, MB_OK | MB_ICONWARNING); return false; }
+    if (!post(c)) { tell(owner, L"The machine is busy. Try again when it has stopped.", MB_ICONWARNING); return false; }
     bool turn = (n.holesClockwise > .5) != (prm.holesClockwise > .5);
     prm = n;
     saveSettings();
@@ -299,7 +253,7 @@ static const Extra EXTRA[] = {
 static const int EXTRAS = 2;
 static Params edited;
 static HWND setList;
-static bool setDone, setOk;
+static HWND setWindow;
 
 static W settingValue(int i) {
     if (i < EXTRAS) return fmt(L"%.10g", edited.*EXTRA[i].field);
@@ -321,37 +275,38 @@ static void editSetting(HWND h, int i) {
     W v = settingValue(i);
     ListView_SetItemText(setList, i, 1, (wchar_t*)v.c_str());
 }
-static LRESULT CALLBACK settingsProc(HWND h, UINT m, WPARAM w, LPARAM l) {
-    if (m == WM_NOTIFY && ((NMHDR*)l)->hwndFrom == setList && ((NMHDR*)l)->code == NM_DBLCLK)
-        editSetting(h, ((NMITEMACTIVATE*)l)->iItem);
-    if (m == WM_COMMAND) {
-        if (LOWORD(w) == 3) editSetting(h, ListView_GetNextItem(setList, -1, LVNI_SELECTED));
-        if (LOWORD(w) == IDOK && applySettings(edited, h)) { setDone = setOk = true; }
-        if (LOWORD(w) == IDCANCEL) setDone = true;
-    }
-    if (m == WM_CLOSE) { setDone = true; return 0; }
-    return DefWindowProcW(h, m, w, l);
+static bool settingsCommand(int id, int code) {
+    if (id == 5 && code == (int)NM_DBLCLK) editSetting(setWindow, ListView_GetNextItem(setList, -1, LVNI_SELECTED));
+    else if (id == 3 && code == 0) {
+        int i = ListView_GetNextItem(setList, -1, LVNI_SELECTED);
+        if (i < 0) tell(setWindow, L"Select a line first."); else editSetting(setWindow, i);
+    } else if (id == IDOK && code == 0) { if (applySettings(edited, setWindow)) ui::done(); }
+    else return false;
+    return true;
+}
+static void settingsPaint(HDC d, const RECT& r) {
+    RECT q = {24, 14, r.right - 24, 38};
+    ui::text(d, L"All machine settings", q, ui::title, ui::INK);
+    RECT u = {24, 38, r.right - 24, 58};
+    ui::text(d, L"For experts. Double-click a line to change it. Wrong values can damage the machine.", u, ui::small_, ui::MUTED);
+    RECT f = {0, r.bottom - 62, r.right, r.bottom};
+    HBRUSH b = CreateSolidBrush(ui::PAGE);
+    FillRect(d, &f, b);
+    DeleteObject(b);
 }
 static void settingsDialog() {
-    static bool reg = false;
-    if (!reg) {
-        WNDCLASSW c = {};
-        c.lpfnWndProc = settingsProc; c.hInstance = inst; c.lpszClassName = L"DbxSettings";
-        c.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1); c.hCursor = LoadCursor(0, IDC_ARROW);
-        RegisterClassW(&c);
-        reg = true;
-    }
     edited = prm;
-    setDone = setOk = false;
-    RECT r;
-    GetWindowRect(wnd, &r);
-    HWND h = CreateWindowExW(WS_EX_DLGMODALFRAME, L"DbxSettings", L"Machine settings (experts)", WS_POPUP | WS_CAPTION | WS_SYSMENU,
-                             (r.left + r.right) / 2 - 310, (r.top + r.bottom) / 2 - 290, 620, 580, wnd, 0, inst, 0);
-    setList = CreateWindowExW(WS_EX_CLIENTEDGE, WC_LISTVIEWW, L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS,
-                              10, 10, 594, 480, h, (HMENU)2, inst, 0);
-    ListView_SetExtendedListViewStyle(setList, LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES);
+    const int w = 700, h = 620;
+    setWindow = ui::dialog(wnd, L"Machine settings", w, h, settingsCommand, settingsPaint);
+    setList = CreateWindowExW(0, WC_LISTVIEWW, L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_NOSORTHEADER,
+                              24, 68, w - 48, h - 146, setWindow, (HMENU)5, inst, 0);
+    SendMessageW(setList, WM_SETFONT, (WPARAM)ui::body, 0);
+    ListView_SetExtendedListViewStyle(setList, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
+    typedef HRESULT(WINAPI * Theme)(HWND, LPCWSTR, LPCWSTR);
+    static HMODULE ux = LoadLibraryW(L"uxtheme.dll");
+    if (Theme t = ux ? (Theme)(void*)GetProcAddress(ux, "SetWindowTheme") : 0) t(setList, L"explorer", 0);
     const wchar_t* cols[] = {L"Setting", L"Value", L"Unit"};
-    int widths[] = {340, 140, 85};
+    int widths[] = {380, 150, 90};
     for (int i = 0; i < 3; i++) {
         LVCOLUMNW c = {};
         c.mask = LVCF_TEXT | LVCF_WIDTH; c.pszText = (wchar_t*)cols[i]; c.cx = widths[i];
@@ -366,38 +321,21 @@ static void settingsDialog() {
         ListView_SetItemText(setList, i, 1, (wchar_t*)v.c_str());
         ListView_SetItemText(setList, i, 2, (wchar_t*)u.c_str());
     }
-    HWND b[3] = {CreateWindowW(L"BUTTON", L"Change...", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 10, 502, 110, 30, h, (HMENU)3, inst, 0),
-                 CreateWindowW(L"BUTTON", L"Save", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 384, 502, 105, 30, h, (HMENU)IDOK, inst, 0),
-                 CreateWindowW(L"BUTTON", L"Cancel", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 499, 502, 105, 30, h, (HMENU)IDCANCEL, inst, 0)};
-    SendMessageW(setList, WM_SETFONT, (WPARAM)font, 0);
-    for (int i = 0; i < 3; i++) SendMessageW(b[i], WM_SETFONT, (WPARAM)font, 0);
-    EnableWindow(wnd, FALSE);
-    ShowWindow(h, SW_SHOW);
-    MSG m;
-    while (!setDone && GetMessageW(&m, 0, 0, 0) > 0)
-        if (!IsDialogMessageW(h, &m)) { TranslateMessage(&m); DispatchMessageW(&m); }
-    EnableWindow(wnd, TRUE);
-    DestroyWindow(h);
-    SetForegroundWindow(wnd);
+    ui::button(setWindow, L"Change...", 3, 24, h - 48, 110, 34, ui::NORMAL, ui::PAGE);
+    ui::button(setWindow, L"Save", IDOK, w - 24 - 224, h - 48, 107, 34, ui::PRIMARY, ui::PAGE, ui::strong);
+    ui::button(setWindow, L"Cancel", IDCANCEL, w - 24 - 107, h - 48, 107, 34, ui::NORMAL, ui::PAGE);
+    ui::run(setWindow);
 }
-
 
 // Everyday settings of the selected strip.
 enum { F_NAME = 20, F_THICK, F_WIDTH, F_POSITION, F_OFFSET, F_CORNER, F_FEED, F_TRAVEL, F_CUTSPEED, F_PASSES, F_SLOTANG, F_SWING,
        F_SWINGMAX, F_INSIDE, F_HOLES, F_LEFT, F_RIGHT, F_NEW, F_DELETE };
 static HWND sd;
-static bool sdDone;
 static Params sdp;
 
-static HWND sdAdd(const wchar_t* cls, const W& t, int id, int x, int y, int w, int h, DWORD style = 0, HFONT f = 0) {
-    bool ed = !wcscmp(cls, L"EDIT");
-    HWND c = CreateWindowExW(ed ? WS_EX_CLIENTEDGE : 0, cls, t.c_str(), WS_CHILD | WS_VISIBLE | style | (id ? WS_TABSTOP : 0) | (ed ? ES_AUTOHSCROLL : 0),
-                             x, y, w, h, sd, (HMENU)(INT_PTR)id, inst, 0);
-    SendMessageW(c, WM_SETFONT, (WPARAM)(f ? f : font), 0);
-    return c;
-}
 static void sdSet(int id, double d) { SetDlgItemTextW(sd, id, fmt(L"%.5g", d).c_str()); }
-static int sdSel(int id) { return (int)SendDlgItemMessageW(sd, id, CB_GETCURSEL, 0, 0); }
+static int sdSel(int id) { return ui::selected(GetDlgItem(sd, id)); }
+static void sdPick(int id, int i) { ui::select(GetDlgItem(sd, id), i); }
 static void sdFill() {
     const Params& p = sdp;
     SetDlgItemTextW(sd, F_NAME, fromUtf8(p.profiles[p.current].name).c_str());
@@ -405,10 +343,10 @@ static void sdFill() {
     sdSet(F_FEED, p[X_AUTOV]); sdSet(F_TRAVEL, p[DOWN_STROKE]); sdSet(F_CUTSPEED, p.cutSpeed); sdSet(F_PASSES, p[TIMES]);
     sdSet(F_SLOTANG, p[SLOT_ANG]); sdSet(F_SWINGMAX, p[FSWING_MAX] > 0 ? p[FSWING_MAX] : 14.5);
     sdSet(F_LEFT, p[K_POSCONT] * 100); sdSet(F_RIGHT, p[K_NEGCONT] * 100);
-    CheckDlgButton(sd, F_SWING, p[FSWING_MODE] < .5 && p[FSWING_MAX] > 0 ? BST_CHECKED : BST_UNCHECKED);
-    SendDlgItemMessageW(sd, F_POSITION, CB_SETCURSEL, 0, 0);
-    SendDlgItemMessageW(sd, F_INSIDE, CB_SETCURSEL, p[SLOT_CTL] > .5 ? 1 : 0, 0);
-    SendDlgItemMessageW(sd, F_HOLES, CB_SETCURSEL, p.holesClockwise > .5 ? 1 : 0, 0);
+    ui::setOn(GetDlgItem(sd, F_SWING), p[FSWING_MODE] < .5 && p[FSWING_MAX] > 0);
+    sdPick(F_POSITION, 0);
+    sdPick(F_INSIDE, p[SLOT_CTL] > .5 ? 1 : 0);
+    sdPick(F_HOLES, p.holesClockwise > .5 ? 1 : 0);
 }
 // Takes one number from the window; complains and returns false when it makes no sense.
 static bool sdGet(int id, const wchar_t* name, double lo, double hi, double& out) {
@@ -416,7 +354,7 @@ static bool sdGet(int id, const wchar_t* name, double lo, double hi, double& out
     GetDlgItemTextW(sd, id, b, 64);
     double d;
     if (toNumber(b, d) && d >= lo && d <= hi) { out = d; return true; }
-    MessageBoxW(sd, (W(name) + fmt(L": please enter a value from %.4g to %.4g.", lo, hi)).c_str(), TITLE, MB_OK | MB_ICONWARNING);
+    tell(sd, W(name) + fmt(L": please enter a value from %.4g to %.4g.", lo, hi), MB_ICONWARNING);
     SetFocus(GetDlgItem(sd, id));
     return false;
 }
@@ -431,7 +369,7 @@ static bool sdRead() {
         !sdGet(F_LEFT, L"Left bends", 50, 150, left) || !sdGet(F_RIGHT, L"Right bends", 50, 150, right)) return false;
     p.v[TIMES] = std::floor(p[TIMES] + .5);
     p.v[DOWN_STROKE] = p.v[BACK_DOWN_STROKE] = travel;
-    bool swing = IsDlgButtonChecked(sd, F_SWING) == BST_CHECKED;
+    bool swing = ui::isOn(GetDlgItem(sd, F_SWING));
     p.v[FSWING_MODE] = swing ? 0 : 1;
     if (swing) p.v[FSWING_MAX] = max;
     p.v[SLOT_CTL] = sdSel(F_INSIDE) == 1;
@@ -444,121 +382,106 @@ static bool sdRead() {
     std::string n = toUtf8(b);
     p.profiles[p.current].name = n.empty() ? "Strip" : n;
     std::string e = p.unsupported();
-    if (!e.empty()) { MessageBoxW(sd, wide(e).c_str(), TITLE, MB_OK | MB_ICONWARNING); return false; }
+    if (!e.empty()) { tell(sd, wide(e), MB_ICONWARNING); return false; }
     p.storeProfile();
     sdp = p;
     return true;
 }
-static LRESULT CALLBACK stripProc(HWND h, UINT m, WPARAM w, LPARAM l) {
-    if (m == WM_CTLCOLORSTATIC) { SetBkMode((HDC)w, TRANSPARENT); return (LRESULT)GetSysColorBrush(COLOR_BTNFACE); }
-    if (m == WM_COMMAND) {
-        int id = LOWORD(w);
-        if (id == F_POSITION && HIWORD(w) == CBN_SELCHANGE) {
-            int k = sdSel(F_POSITION);
-            double t = 0;
-            if (k > 0 && k != 2 && (!sdGet(F_THICK, L"Thickness", 0.1, 5, t))) SendDlgItemMessageW(sd, F_POSITION, CB_SETCURSEL, 0, 0);
-            else if (k > 0) sdSet(F_OFFSET, k == 1 ? t / 2 : k == 2 ? 0 : -t / 2);
-        } else if (id == IDOK) {
-            if (sdRead() && applySettings(sdp, sd)) sdDone = true;
-        } else if (id == IDCANCEL) sdDone = true;
-        else if (id == F_NEW && sdRead()) {
-            W n = L"New strip";
-            if (prompt(sd, L"New strip", L"Name of the new strip, for example \"Flat 0.8 x 80\".\nIt starts as a copy of the present one.", n) && !n.empty()) {
-                sdp.addProfile(toUtf8(n));
-                sdFill();
-            }
-        } else if (id == F_DELETE) {
-            if (sdp.profiles.size() < 2) MessageBoxW(sd, L"The last strip cannot be deleted.", TITLE, MB_OK | MB_ICONINFORMATION);
-            else if (MessageBoxW(sd, (L"Delete \"" + fromUtf8(sdp.profiles[sdp.current].name) + L"\"?").c_str(), TITLE, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES) {
-                sdp.removeProfile(sdp.current);
-                sdFill();
-            }
-        }
-        return 0;
+static bool stripCommand(int id, int code) {
+    if (id == F_POSITION && code == CBN_SELCHANGE) {
+        int k = sdSel(F_POSITION);
+        double t = 0;
+        if (k > 0 && k != 2 && !sdGet(F_THICK, L"Thickness", 0.1, 5, t)) sdPick(F_POSITION, 0);
+        else if (k > 0) sdSet(F_OFFSET, k == 1 ? t / 2 : k == 2 ? 0 : -t / 2);
+        return true;
     }
-    if (m == WM_CLOSE) { sdDone = true; return 0; }
-    return DefWindowProcW(h, m, w, l);
+    if (code) return false;
+    if (id == IDOK) { if (sdRead() && applySettings(sdp, sd)) ui::done(); }
+    else if (id == F_NEW) {
+        W n = L"New strip";
+        if (sdRead() && prompt(sd, L"New strip", L"Name of the new strip, for example \"Flat 0.8 x 80\".\nIt starts as a copy of the present one.", n) && !n.empty()) {
+            sdp.addProfile(toUtf8(n));
+            sdFill();
+        }
+    } else if (id == F_DELETE) {
+        if (sdp.profiles.size() < 2) tell(sd, L"The last strip cannot be deleted.");
+        else if (ui::message(sd, L"Delete \"" + fromUtf8(sdp.profiles[sdp.current].name) + L"\"?", ui::QUESTION, L"Delete", L"Cancel")) {
+            sdp.removeProfile(sdp.current);
+            sdFill();
+        }
+    } else return false;
+    return true;
+}
+struct Row { int col, y, id; const wchar_t* label; const wchar_t* unit; };
+static const Row ROWS[] = {
+    {0, 100, F_THICK, L"Thickness", L"mm"}, {0, 138, F_WIDTH, L"Width (letter depth)", L"mm"},
+    {0, 214, F_OFFSET, L"Offset from the line", L"mm"}, {0, 252, F_CORNER, L"Extra length per corner", L"mm"},
+    {0, 290, F_FEED, L"Feed speed", L"mm/min"},
+    {1, 100, F_TRAVEL, L"Cutter travel (down)", L"mm"}, {1, 138, F_CUTSPEED, L"Cutting speed (down)", L"mm/min"},
+    {1, 176, F_PASSES, L"Passes per slot", L""}, {1, 214, F_SLOTANG, L"Slot corners sharper than", L"deg"},
+    {1, 290, F_SWINGMAX, L"Largest swing", L"deg"},
+    {0, 378, F_LEFT, L"Left bends", L"%"}, {0, 416, F_RIGHT, L"Right bends", L"%"}};
+static const int COLX[] = {24, 392};
+static void stripPaint(HDC d, const RECT& r) {
+    RECT f = {0, r.bottom - 62, r.right, r.bottom}, l = {368, 74, 369, 446}, h = {24, 340, 344, 341};
+    HBRUSH b = CreateSolidBrush(ui::PAGE), n = CreateSolidBrush(ui::LINE);
+    FillRect(d, &f, b); FillRect(d, &l, n); FillRect(d, &h, n);
+    DeleteObject(b); DeleteObject(n);
+    RECT note = {24, 462, r.right - 24, r.bottom - 74};
+    ui::round(d, note, 8, ui::AMBER_SOFT, ui::AMBER_SOFT);
+    const struct { int x, y; const wchar_t* t; } heads[] = {{24, 72, L"Material"}, {392, 72, L"Slots"}, {24, 350, L"Bend strength"}};
+    for (int i = 0; i < 3; i++) { RECT q = {heads[i].x, heads[i].y, heads[i].x + 300, heads[i].y + 22}; ui::text(d, heads[i].t, q, ui::strong, ui::GREEN); }
+    for (size_t i = 0; i < sizeof ROWS / sizeof ROWS[0]; i++) {
+        RECT q = {COLX[ROWS[i].col], ROWS[i].y, COLX[ROWS[i].col] + 176, ROWS[i].y + 32}, u = {q.left + 268, q.top, q.left + 330, q.bottom};
+        ui::text(d, ROWS[i].label, q, ui::body, ui::INK);
+        ui::text(d, ROWS[i].unit, u, ui::small_, ui::MUTED);
+    }
+    const struct { int x, y; const wchar_t* t; } more[] = {{24, 16, L"Strip"}, {24, 176, L"Strip lies"}, {392, 328, L"Inside corners"}, {392, 366, L"Holes run"}};
+    for (int i = 0; i < 4; i++) { RECT q = {more[i].x, more[i].y, more[i].x + 110, more[i].y + 32}; ui::text(d, more[i].t, q, i ? ui::body : ui::strong, ui::INK); }
+    RECT hint = {392, 406, r.right - 24, 450};
+    ui::text(d, L"Bend strength: 100 % = as delivered, more bends tighter. Best found with Tests > Test arc.", hint, ui::small_, ui::MUTED, DT_WORDBREAK);
+    RECT t = {38, 470, r.right - 38, 490}, c = {38, 490, r.right - 38, r.bottom - 76};
+    ui::text(d, L"Cut depth is set by hand on the cutter", t, ui::strong, ui::AMBER);
+    ui::text(d, L"This machine has no motor for it. Adjust it for every thickness: cut a test slot, fold it, adjust again. A thin skin must remain that folds without breaking.",
+             c, ui::small_, ui::INK, DT_WORDBREAK);
+}
+static std::vector<W> list(const wchar_t* a, const wchar_t* b, const wchar_t* c = 0, const wchar_t* d = 0) {
+    std::vector<W> v;
+    const wchar_t* p[] = {a, b, c, d};
+    for (int i = 0; i < 4; i++) if (p[i]) v.push_back(p[i]);
+    return v;
 }
 static void stripDialog() {
-    static bool reg = false;
-    if (!reg) {
-        WNDCLASSW c = {};
-        c.lpfnWndProc = stripProc; c.hInstance = inst; c.lpszClassName = L"DbxStrip";
-        c.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1); c.hCursor = LoadCursor(0, IDC_ARROW);
-        RegisterClassW(&c);
-        reg = true;
-    }
     sdp = prm;
     sdp.storeProfile();
-    sdDone = false;
-    RECT r, f = {0, 0, 660, 512};
-    GetWindowRect(wnd, &r);
-    const DWORD st = WS_POPUP | WS_CAPTION | WS_SYSMENU;
-    AdjustWindowRectEx(&f, st, FALSE, WS_EX_DLGMODALFRAME);
-    int fw = f.right - f.left, fh = f.bottom - f.top;
-    sd = CreateWindowExW(WS_EX_DLGMODALFRAME, L"DbxStrip", L"Strip and cut settings", st, std::max(0L, (r.left + r.right - fw) / 2),
-                         std::max(0L, (r.top + r.bottom - fh) / 2), fw, fh, wnd, 0, inst, 0);
-    struct Row { int col, y, id; const wchar_t* label; const wchar_t* unit; };
-    static const Row rows[] = {
-        {0, 66, F_THICK, L"Thickness", L"mm"}, {0, 94, F_WIDTH, L"Width (letter depth)", L"mm"},
-        {0, 150, F_OFFSET, L"Offset from the line", L"mm"}, {0, 178, F_CORNER, L"Extra length per corner", L"mm"},
-        {0, 206, F_FEED, L"Feed speed", L"mm/min"},
-        {1, 66, F_TRAVEL, L"Cutter travel (down)", L"mm"}, {1, 94, F_CUTSPEED, L"Cutting speed (down)", L"mm/min"},
-        {1, 122, F_PASSES, L"Passes per slot", L""}, {1, 150, F_SLOTANG, L"Slot corners sharper than", L"deg"},
-        {1, 206, F_SWINGMAX, L"Largest swing", L"deg"},
-        {0, 322, F_LEFT, L"Left bends", L"%"}, {0, 350, F_RIGHT, L"Right bends", L"%"}};
-    const int cx[] = {14, 342};
-    sdAdd(L"STATIC", L"Strip", 0, 14, 12, 40, 18, 0, bold);
-    sdAdd(L"EDIT", L"", F_NAME, 60, 9, 250, 23);
-    sdAdd(L"BUTTON", L"New strip...", F_NEW, 342, 8, 146, 25);
-    sdAdd(L"BUTTON", L"Delete this strip", F_DELETE, 498, 8, 146, 25);
-    sdAdd(L"STATIC", L"Material", 0, 14, 44, 200, 18, 0, bold);
-    sdAdd(L"STATIC", L"Slots", 0, 342, 44, 200, 18, 0, bold);
-    for (size_t i = 0; i < sizeof rows / sizeof rows[0]; i++) {
-        sdAdd(L"STATIC", rows[i].label, 0, cx[rows[i].col], rows[i].y + 3, 160, 18);
-        sdAdd(L"EDIT", L"", rows[i].id, cx[rows[i].col] + 164, rows[i].y, 76, 22);
-        sdAdd(L"STATIC", rows[i].unit, 0, cx[rows[i].col] + 246, rows[i].y + 3, 54, 18);
+    const int w = 744, h = 606;
+    sd = ui::dialog(wnd, L"Strip and cut settings", w, h, stripCommand, stripPaint);
+    ui::edit(sd, L"", F_NAME, 78, 16, 266, 32);
+    ui::button(sd, L"New strip...", F_NEW, 392, 16, 158, 32);
+    ui::button(sd, L"Delete this strip", F_DELETE, 562, 16, 158, 32);
+    for (size_t i = 0; i < sizeof ROWS / sizeof ROWS[0]; i++) {
+        ui::edit(sd, L"", ROWS[i].id, COLX[ROWS[i].col] + 176, ROWS[i].y, 84, 32);
+        if (ROWS[i].id == F_WIDTH)
+            ui::options(ui::button(sd, L"", F_POSITION, 116, 176, 228, 32, ui::PICK),
+                        list(L"as the offset below says", L"outside the drawn line", L"centred on the line", L"inside the drawn line"), 0);
+        if (ROWS[i].id == F_SLOTANG) ui::button(sd, L"Swing the cutter to open sharp corners", F_SWING, 392, 252, 328, 32, ui::SWITCH);
+        if (ROWS[i].id == F_SWINGMAX) {
+            ui::options(ui::button(sd, L"", F_INSIDE, 500, 328, 220, 32, ui::PICK), list(L"from the back (180 deg)", L"from the front"), 0);
+            ui::options(ui::button(sd, L"", F_HOLES, 500, 366, 220, 32, ui::PICK), list(L"like outlines", L"the other way round"), 0);
+        }
     }
-    const DWORD dd = CBS_DROPDOWNLIST | WS_VSCROLL;
-    sdAdd(L"STATIC", L"Strip lies", 0, 14, 125, 90, 18);
-    sdAdd(L"COMBOBOX", L"", F_POSITION, 110, 122, 200, 160, dd);
-    const wchar_t* pos[] = {L"as the offset below says", L"outside the drawn line", L"centred on the line", L"inside the drawn line"};
-    for (int i = 0; i < 4; i++) SendDlgItemMessageW(sd, F_POSITION, CB_ADDSTRING, 0, (LPARAM)pos[i]);
-    sdAdd(L"BUTTON", L"Swing the cutter to open sharp corners", F_SWING, 342, 178, 300, 22, BS_AUTOCHECKBOX);
-    sdAdd(L"STATIC", L"Inside corners", 0, 342, 237, 100, 18);
-    sdAdd(L"COMBOBOX", L"", F_INSIDE, 442, 234, 202, 120, dd);
-    SendDlgItemMessageW(sd, F_INSIDE, CB_ADDSTRING, 0, (LPARAM)L"from the back (turns 180 deg)");
-    SendDlgItemMessageW(sd, F_INSIDE, CB_ADDSTRING, 0, (LPARAM)L"from the front");
-    sdAdd(L"STATIC", L"Holes run", 0, 342, 265, 100, 18);
-    sdAdd(L"COMBOBOX", L"", F_HOLES, 442, 262, 202, 120, dd);
-    SendDlgItemMessageW(sd, F_HOLES, CB_ADDSTRING, 0, (LPARAM)L"like outlines");
-    SendDlgItemMessageW(sd, F_HOLES, CB_ADDSTRING, 0, (LPARAM)L"the other way round");
-    sdAdd(L"STATIC", L"Bend strength", 0, 14, 300, 200, 18, 0, bold);
-    sdAdd(L"STATIC", L"100 % = as delivered. More bends tighter.\nMake a test arc (menu Test), then enter the result there: the program works out these values.",
-          0, 342, 322, 302, 50);
-    sdAdd(L"STATIC", L"Cut depth", 0, 14, 390, 200, 18, 0, bold);
-    sdAdd(L"STATIC", L"How deep the cutter goes into the metal is set by hand on the cutter itself: this machine has no motor for it. "
-                     L"Adjust it for every thickness, cut a \"Test slot\", fold it, and adjust again. The slot must leave a thin skin that folds without breaking.",
-          0, 14, 410, 630, 48);
-    sdAdd(L"BUTTON", L"Save", IDOK, 424, 472, 105, 30, BS_DEFPUSHBUTTON);
-    sdAdd(L"BUTTON", L"Cancel", IDCANCEL, 539, 472, 105, 30);
+    ui::button(sd, L"Save", IDOK, w - 24 - 224, h - 48, 107, 34, ui::PRIMARY, ui::PAGE, ui::strong);
+    ui::button(sd, L"Cancel", IDCANCEL, w - 24 - 107, h - 48, 107, 34, ui::NORMAL, ui::PAGE);
     sdFill();
-    EnableWindow(wnd, FALSE);
-    ShowWindow(sd, SW_SHOW);
     SetFocus(GetDlgItem(sd, F_THICK));
-    MSG m;
-    while (!sdDone && GetMessageW(&m, 0, 0, 0) > 0)
-        if (!IsDialogMessageW(sd, &m)) { TranslateMessage(&m); DispatchMessageW(&m); }
-    EnableWindow(wnd, TRUE);
-    DestroyWindow(sd);
-    SetForegroundWindow(wnd);
+    ui::run(sd);
 }
 
 // ------------------------------------------------------------- drawing window
 
 static double vs = 1, vx, vy;          // view scale and origin
 static POINT toView(Pt p) { POINT r = {(LONG)std::lround(vx + p.x * vs), (LONG)std::lround(vy - p.y * vs)}; return r; }
-static const int STRIP_H = 64;
+static const int STRIP_H = 84;
 
 static void fitView(const RECT& r) {
     double x0 = 1e18, y0 = 1e18, x1 = -1e18, y1 = -1e18;
@@ -568,112 +491,170 @@ static void fitView(const RECT& r) {
             x0 = std::min(x0, p.x); x1 = std::max(x1, p.x); y0 = std::min(y0, p.y); y1 = std::max(y1, p.y);
         }
     if (x1 < x0) return;
-    double w = r.right - 60, h = r.bottom - STRIP_H - 60;
+    double w = r.right - 90, h = r.bottom - STRIP_H - 90;
     vs = std::min(w / std::max(1., x1 - x0), h / std::max(1., y1 - y0));
     vx = r.right / 2.0 - (x0 + x1) / 2 * vs;
     vy = (r.bottom - STRIP_H) / 2.0 + (y0 + y1) / 2 * vs;
 }
-static void textAt(HDC d, int x, int y, const W& s, COLORREF c, HFONT f, UINT align = TA_LEFT) {
-    SelectObject(d, f);
-    SetTextColor(d, c);
-    SetTextAlign(d, align);
-    TextOutW(d, x, y, s.c_str(), (int)s.size());
+static const COLORREF C_FRONT = RGB(206, 58, 52), C_BACK = RGB(136, 66, 176);
+static Gdiplus::Color shade(COLORREF c, int a = 255) { return Gdiplus::Color((BYTE)a, GetRValue(c), GetGValue(c), GetBValue(c)); }
+
+// Points for drawing; steps smaller than a pixel are left out.
+static void screen(const std::vector<Pt>& p, bool closed, std::vector<Gdiplus::PointF>& out) {
+    out.clear();
+    for (size_t i = 0; i < p.size(); i++) {
+        Gdiplus::PointF q((float)(vx + p[i].x * vs), (float)(vy - p[i].y * vs));
+        if (out.empty() || i + 1 == p.size() || std::fabs(q.X - out.back().X) + std::fabs(q.Y - out.back().Y) > .8f) out.push_back(q);
+    }
+    if (closed && !out.empty()) out.push_back(out[0]);
 }
-static void dot(HDC d, POINT p, int r, COLORREF c) {
-    HBRUSH b = CreateSolidBrush(c);
-    HGDIOBJ o = SelectObject(d, b), q = SelectObject(d, GetStockObject(NULL_PEN));
-    Ellipse(d, p.x - r, p.y - r, p.x + r + 1, p.y + r + 1);
-    SelectObject(d, o); SelectObject(d, q);
-    DeleteObject(b);
-}
-static void line(HDC d, const std::vector<POINT>& p, int w, COLORREF c) {
+static void stroke(Gdiplus::Graphics& g, const std::vector<Gdiplus::PointF>& p, float w, COLORREF c) {
     if (p.size() < 2) return;
-    HPEN n = CreatePen(PS_SOLID, w, c);
+    Gdiplus::Pen n(shade(c), w);
+    n.SetLineJoin(Gdiplus::LineJoinRound);
+    n.SetStartCap(Gdiplus::LineCapRound);
+    n.SetEndCap(Gdiplus::LineCapRound);
+    g.DrawLines(&n, &p[0], (INT)p.size());
+}
+static void grid(HDC d, const RECT& a) {
+    static const double steps[] = {1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000};
+    double st = steps[11];
+    for (int i = 0; i < 12; i++) if (steps[i] * vs >= 26) { st = steps[i]; break; }
+    HPEN n = CreatePen(PS_SOLID, 1, RGB(240, 244, 242));
     HGDIOBJ o = SelectObject(d, n);
-    Polyline(d, &p[0], (int)p.size());
+    for (double x = std::ceil(-vx / vs / st) * st; vx + x * vs < a.right; x += st) { int p = (int)std::lround(vx + x * vs); MoveToEx(d, p, 0, 0); LineTo(d, p, a.bottom); }
+    for (double y = std::ceil((vy - a.bottom) / vs / st) * st; vy - y * vs > 0; y += st) { int p = (int)std::lround(vy - y * vs); MoveToEx(d, 0, p, 0); LineTo(d, a.right, p); }
     SelectObject(d, o);
     DeleteObject(n);
+    // Scale bar.
+    int w = (int)std::lround(st * vs), x = a.right - 20 - w, y = a.bottom - 14;
+    HBRUSH b = CreateSolidBrush(ui::MUTED);
+    RECT l = {x, y, x + w, y + 2}, u = {x, y - 4, x + 1, y + 2}, v = {x + w - 1, y - 4, x + w, y + 2}, t = {x - 60, y - 22, x + w + 60, y - 5};
+    FillRect(d, &l, b); FillRect(d, &u, b); FillRect(d, &v, b);
+    DeleteObject(b);
+    ui::text(d, fmt(L"%.0f mm", st), t, ui::small_, ui::MUTED, DT_CENTER | DT_BOTTOM | DT_SINGLELINE);
 }
-static const COLORREF C_FRONT = RGB(214, 69, 65), C_BACK = RGB(142, 68, 173), C_SEL = RGB(33, 105, 178),
-                      C_GREY = RGB(170, 176, 182), C_DONE = RGB(39, 156, 84), C_TEXT = RGB(45, 52, 60);
-
+static void paintStrip(HDC d, const RECT& r, double feed) {
+    const int top = r.bottom - STRIP_H, y = top + 38, x0 = 20, x1 = r.right - 20;
+    RECT a = {0, top, r.right, r.bottom}, e = {0, top, r.right, top + 1};
+    HBRUSH b = CreateSolidBrush(RGB(250, 251, 250)), n = CreateSolidBrush(ui::LINE);
+    FillRect(d, &a, b); FillRect(d, &e, n);
+    DeleteObject(b); DeleteObject(n);
+    int x = x0;
+    RECT h = {x, top + 8, x + 200, top + 28};
+    ui::text(d, L"Strip", h, ui::strong, ui::INK);
+    x += ui::width(d, L"Strip", ui::strong) + 18;
+    const struct { const wchar_t* t; COLORREF c; } key[] = {{L"slot from the front", C_FRONT}, {L"slot from the back", C_BACK}, {L"cutter", ui::GREEN}, {L"bender", ui::INK}};
+    for (int i = 0; i < 4; i++) {
+        ui::circle(d, x + 4, top + 18.5, 4, key[i].c);
+        RECT q = {x + 13, top + 8, x + 200, top + 28};
+        ui::text(d, key[i].t, q, ui::small_, ui::MUTED);
+        x += 13 + ui::width(d, key[i].t, ui::small_) + 16;
+    }
+    RECT bar = {x0, y, x1, y + 30};
+    ui::round(d, bar, 5, RGB(234, 239, 236), RGB(234, 239, 236));
+    if (job.pieceStart.empty() || job.stripLength <= 0) return;
+    double s = (x1 - x0) / (job.stripLength + prm[BEND_DIST] + prm.gap);
+    for (size_t k = 0; k < job.pieceStart.size(); k++) {
+        RECT q = {(LONG)(x0 + job.pieceStart[k] * s), y, (LONG)(x0 + (job.pieceStart[k] + job.pieceLength[k]) * s), y + 30};
+        ui::round(d, q, 4, RGB(196, 217, 238), RGB(158, 188, 220));
+        if (q.right - q.left > 26) ui::text(d, fmt(L"%.0f", k + 1.), q, ui::strong, ui::BLUE, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
+    for (size_t i = 0; i < job.slots.size(); i++) {
+        int p = (int)(x0 + job.slots[i].x * s);
+        RECT q = {p - 1, y - 2, p + 1, y + 32};
+        HBRUSH c = CreateSolidBrush(job.slots[i].back ? C_BACK : C_FRONT);
+        FillRect(d, &q, c);
+        DeleteObject(c);
+    }
+    for (int k = 0; feed >= 0 && k < 2; k++) {
+        double at = k ? feed : feed - prm[BEND_DIST];
+        if (at < 0) continue;
+        int p = (int)(x0 + at * s);
+        RECT q = {p - 2, y - 5, p + 2, y + 35};
+        ui::round(d, q, 2, k ? ui::GREEN : ui::INK, k ? ui::GREEN : ui::INK);
+    }
+}
 static void paintView(HDC d, const RECT& r) {
+    using namespace Gdiplus;
     FillRect(d, &r, (HBRUSH)GetStockObject(WHITE_BRUSH));
     SetBkMode(d, TRANSPARENT);
     if (drawing.contours.empty()) {
-        textAt(d, r.right / 2, r.bottom / 2 - 40, L"Open a DXF or PLT drawing to begin", C_TEXT, big, TA_CENTER);
-        textAt(d, r.right / 2, r.bottom / 2, L"File > Open drawing, or drop the file here", C_GREY, font, TA_CENTER);
+        RECT box = {r.right / 2 - 190, r.bottom / 2 - 80, r.right / 2 + 190, r.bottom / 2 + 80};
+        ui::round(d, box, 12, RGB(248, 250, 249), ui::LINE);
+        RECT a = {box.left, box.top + 42, box.right, box.top + 76}, b = {box.left, box.top + 78, box.right, box.top + 102};
+        ui::text(d, L"Drop a drawing here", a, ui::large, ui::INK, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        ui::text(d, L"DXF or PLT - or press Open drawing", b, ui::body, ui::MUTED, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         return;
     }
     fitView(r);
-    for (size_t i = 0; i < drawing.contours.size(); i++) {
-        const Contour& c = drawing.contours[i];
-        bool sel = std::find(chosen.begin(), chosen.end(), (int)i) != chosen.end();
-        std::vector<POINT> p;
-        for (size_t k = 0; k < c.pts.size(); k++) p.push_back(toView(c.pts[k]));
-        if (c.closed) p.push_back(p[0]);
-        line(d, p, sel ? 2 : 1, sel ? C_SEL : C_GREY);
-    }
-    size_t n = chosen.size();
-    double feed = jobRunning ? shown.feed : -1;
-    for (size_t k = 0; k < jobPaths.size() && k < job.pieceStart.size(); k++) {
-        const ControlPath& c = jobPaths[k];
-        if (feed > job.pieceStart[k]) {   // already past the cutter
+    RECT area = {0, 0, r.right, r.bottom - STRIP_H};
+    grid(d, area);
+    const double feed = jobRunning ? shown.feed : -1;
+    {
+        Graphics g(d);
+        g.SetSmoothingMode(SmoothingModeAntiAlias);
+        std::vector<PointF> p;
+        GraphicsPath body(FillModeAlternate);
+        for (size_t i = 0; i < drawing.contours.size(); i++) {
+            if (!drawing.contours[i].closed) continue;
+            screen(drawing.contours[i].pts, false, p);
+            if (p.size() > 2) body.AddPolygon(&p[0], (INT)p.size());
+        }
+        SolidBrush fill(shade(RGB(226, 234, 230), 150));
+        g.FillPath(&fill, &body);
+        for (int pass = 0; pass < 2; pass++)
+            for (size_t i = 0; i < drawing.contours.size(); i++) {
+                bool sel = std::find(chosen.begin(), chosen.end(), (int)i) != chosen.end();
+                if (sel != (pass == 1)) continue;
+                screen(drawing.contours[i].pts, drawing.contours[i].closed, p);
+                stroke(g, p, sel ? 2.4f : 1.3f, sel ? ui::BLUE : RGB(150, 163, 160));
+            }
+        for (size_t k = 0; k < jobPaths.size() && k < job.pieceStart.size() && feed >= 0; k++) {   // already past the cutter
+            if (feed <= job.pieceStart[k]) continue;
+            const ControlPath& c = jobPaths[k];
             double todo = (feed - job.pieceStart[k]) / job.pieceLength[k], total = 0, done = 0;
             for (size_t i = 1; i < c.pts.size(); i++) total += dist(c.pts[i - 1].p, c.pts[i].p);
-            std::vector<POINT> p(1, toView(c.pts[0].p));
-            for (size_t i = 1; i < c.pts.size() && done < todo * total; i++) {
-                done += dist(c.pts[i - 1].p, c.pts[i].p);
-                p.push_back(toView(c.pts[i].p));
-            }
-            line(d, p, 4, C_DONE);
+            std::vector<Pt> q(1, c.pts[0].p);
+            for (size_t i = 1; i < c.pts.size() && done < todo * total; i++) { done += dist(c.pts[i - 1].p, c.pts[i].p); q.push_back(c.pts[i].p); }
+            screen(q, false, p);
+            stroke(g, p, 4.6f, ui::GREEN);
         }
-        if (k >= n) continue;
-        for (size_t i = 0; i + 1 < c.pts.size(); i++) {
+    }
+    for (size_t k = 0; k < jobPaths.size() && k < job.pieceStart.size() && k < chosen.size(); k++) {
+        const ControlPath& c = jobPaths[k];
+        for (size_t i = 1; i + 1 < c.pts.size(); i++) {
             if (!c.pts[i].corner) continue;
-            double t = i ? turnDeg(c.pts[i - 1].p, c.pts[i].p, c.pts[i + 1].p) : c.endTurn;
-            dot(d, toView(c.pts[i].p), 4, t < 0 && i ? C_BACK : C_FRONT);
+            POINT q = toView(c.pts[i].p);
+            ui::circle(d, q.x, q.y, 6, RGB(255, 255, 255));
+            ui::circle(d, q.x, q.y, 4.5, turnDeg(c.pts[i - 1].p, c.pts[i].p, c.pts[i + 1].p) < 0 ? C_BACK : C_FRONT);
         }
-        // Start point, direction and working order.
+        // Start point with the working order, and the direction.
         POINT a = toView(c.pts[0].p), b = toView(c.pts[1].p);
         double dx = b.x - a.x, dy = b.y - a.y, l = std::sqrt(dx * dx + dy * dy);
         if (l < 1) { dx = 1; dy = 0; l = 1; }
         dx /= l; dy /= l;
-        dot(d, a, 7, C_DONE);
-        std::vector<POINT> ar(5);
-        ar[0] = a;
-        ar[1].x = ar[3].x = (LONG)(a.x + dx * 30); ar[1].y = ar[3].y = (LONG)(a.y + dy * 30);
-        ar[2].x = (LONG)(a.x + dx * 21 - dy * 6); ar[2].y = (LONG)(a.y + dy * 21 + dx * 6);
-        ar[4].x = (LONG)(a.x + dx * 21 + dy * 6); ar[4].y = (LONG)(a.y + dy * 21 - dx * 6);
-        line(d, ar, 2, C_DONE);
-        textAt(d, a.x + 10, a.y - 24, fmt(L"%.0f", k + 1), C_DONE, bold);
+        {
+            Graphics g(d);
+            g.SetSmoothingMode(SmoothingModeAntiAlias);
+            PointF t[3] = {PointF((float)(a.x + dx * 34), (float)(a.y + dy * 34)), PointF((float)(a.x + dx * 22 - dy * 7), (float)(a.y + dy * 22 + dx * 7)),
+                           PointF((float)(a.x + dx * 22 + dy * 7), (float)(a.y + dy * 22 - dx * 7))};
+            SolidBrush f(shade(ui::GREEN));
+            g.FillPolygon(&f, t, 3);
+        }
+        ui::circle(d, a.x, a.y, 13, RGB(255, 255, 255));
+        ui::circle(d, a.x, a.y, 11.5, ui::GREEN);
+        RECT q = {a.x - 14, a.y - 12, a.x + 15, a.y + 12};
+        ui::text(d, fmt(L"%.0f", k + 1.), q, ui::strong, RGB(255, 255, 255), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
-    // The strip, unrolled.
-    int y = r.bottom - STRIP_H + 22, x0 = 16, x1 = r.right - 16;
-    HPEN gp = CreatePen(PS_SOLID, 1, RGB(222, 226, 230));
-    HGDIOBJ op = SelectObject(d, gp);
-    MoveToEx(d, 0, r.bottom - STRIP_H, 0); LineTo(d, r.right, r.bottom - STRIP_H);
-    SelectObject(d, op); DeleteObject(gp);
-    if (job.pieceStart.empty() || job.stripLength <= 0) return;
-    double s = (x1 - x0) / (job.stripLength + prm[BEND_DIST]);
-    textAt(d, x0, r.bottom - STRIP_H + 3, L"Strip:  red = slot from the front   purple = slot from the back   line = cutter now", RGB(120, 128, 136), font);
-    for (size_t k = 0; k < job.pieceStart.size(); k++) {
-        RECT q = {(LONG)(x0 + job.pieceStart[k] * s), y, (LONG)(x0 + (job.pieceStart[k] + job.pieceLength[k]) * s), y + 24};
-        HBRUSH b = CreateSolidBrush(RGB(205, 222, 240));
-        FillRect(d, &q, b);
-        DeleteObject(b);
+    if (chosen.empty()) {
+        const W t = L"Click the contours you want to make";
+        int w = ui::width(d, t, ui::strong) + 32;
+        RECT q = {r.right / 2 - w / 2, 14, r.right / 2 + w / 2, 46};
+        ui::round(d, q, 16, ui::INK, ui::INK);
+        ui::text(d, t, q, ui::strong, RGB(255, 255, 255), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
-    for (size_t i = 0; i < job.slots.size(); i++) {
-        int x = (int)(x0 + job.slots[i].x * s);
-        std::vector<POINT> p(2);
-        p[0].x = p[1].x = x; p[0].y = y; p[1].y = y + 24;
-        line(d, p, 2, job.slots[i].back ? C_BACK : C_FRONT);
-    }
-    if (feed >= 0) {
-        std::vector<POINT> p(2);
-        p[0].x = p[1].x = (LONG)(x0 + std::min(feed, job.stripLength + prm[BEND_DIST]) * s); p[0].y = y - 4; p[1].y = y + 30;
-        line(d, p, 3, C_DONE);
-    }
+    paintStrip(d, r, feed);
 }
 
 static int hitContour(int mx, int my, size_t* vertex) {
@@ -762,8 +743,7 @@ static LRESULT CALLBACK viewProc(HWND h, UINT m, WPARAM w, LPARAM l) {
 
 // ---------------------------------------------------------------- main window
 
-static const int PANEL = 344, BAR = 76;
-static WNDPROC buttonProc;
+static const int PANEL = 340, TOP = 58, BAR = 92, JOB_H = 188;
 
 static double field(int id, double def) {
     wchar_t b[64];
@@ -771,145 +751,153 @@ static double field(int id, double def) {
     double d;
     return toNumber(b, d) ? d : def;
 }
-static HWND add(const wchar_t* cls, const wchar_t* text, int id, int x, int y, int w, int h, DWORD style = 0, HFONT f = 0) {
-    bool edit = !wcscmp(cls, L"EDIT");
-    HWND c = CreateWindowExW(edit ? WS_EX_CLIENTEDGE : 0, cls, text, WS_CHILD | WS_VISIBLE | style | (id ? WS_TABSTOP : 0) | (edit ? ES_AUTOHSCROLL : 0),
-                             x, y, w, h, wnd, (HMENU)(INT_PTR)id, inst, 0);
-    SendMessageW(c, WM_SETFONT, (WPARAM)(f ? f : font), 0);
-    return c;
-}
+static void jogDown(int id) { post(Command(CMD_JOG, id == ID_JOGF ? 1 : -1)); }
+static void jogUp() { ctl->jogRelease(); }
+static void escape() { ctl->stop(); }
 
-// Feed buttons run the strip only while they are held.
-static LRESULT CALLBACK holdProc(HWND h, UINT m, WPARAM w, LPARAM l) {
-    if (m == WM_LBUTTONDOWN) post(Command(CMD_JOG, GetDlgCtrlID(h) == ID_JOGF ? 1 : -1));
-    if (m == WM_LBUTTONUP || m == WM_CAPTURECHANGED || m == WM_KILLFOCUS) ctl->jogRelease();
-    if ((m == WM_KEYDOWN || m == WM_KEYUP) && (w == VK_SPACE || w == VK_RETURN)) return 0;
-    return CallWindowProcW(buttonProc, h, m, w, l);
-}
-
-struct Placed { HWND h; int x, y, w, hgt; };
-static std::vector<Placed> placed;     // x counted from the left edge of the panel
-static void put(const wchar_t* cls, const wchar_t* text, int id, int x, int y, int w, int h, DWORD style = 0, HFONT f = 0) {
-    Placed p = {add(cls, text, id, x, y, w, h, style, f), x, y, w, h};
+struct Placed { HWND h; int x, y, w, hgt; bool bottom, field; };
+static std::vector<Placed> placed;     // x from the left edge of the panel, y from the header or the job card
+static HWND place(HWND h, int x, int y, int w, int hgt, bool bottom = false, bool field = false) {
+    Placed p = {h, x, y, w, hgt, bottom, field};
     placed.push_back(p);
+    return h;
 }
-static void buildPanel() {
-    put(L"BUTTON", L"Open drawing...", ID_OPEN, 16, 24, 104, 30);
-    put(L"COMBOBOX", L"", ID_STRIP, 126, 28, 118, 200, CBS_DROPDOWNLIST | WS_VSCROLL);
-    put(L"BUTTON", L"Settings...", ID_STRIPSET, 250, 24, 78, 30);
+static void buildWindow() {
+    using namespace ui;
+    button(wnd, L"Open drawing", ID_OPEN, 200, 12, 118, 34, HEADER_PRIMARY, HEAD, strong);
+    button(wnd, L"", ID_STRIP, 326, 12, 176, 34, HEADER_PICK, HEAD);
+    button(wnd, L"Settings", ID_STRIPSET, 510, 12, 86, 34, HEADER, HEAD);
+    button(wnd, L"Tests", ID_TESTS, 604, 12, 72, 34, HEADER, HEAD);
+    button(wnd, L"More", ID_MORE, 684, 12, 72, 34, HEADER, HEAD);
     showProfiles();
-    put(L"STATIC", L"Scale", 0, 16, 64, 50, 18);
-    put(L"EDIT", L"1", ID_SCALE, 70, 61, 70, 22);
-    put(L"STATIC", L"Offset mm", 0, 170, 64, 76, 18);
-    put(L"EDIT", fmt(L"%.6g", prm.offset).c_str(), ID_OFFSET, 258, 61, 70, 22);
-    put(L"STATIC", L"Copies", 0, 16, 92, 50, 18);
-    put(L"EDIT", L"1", ID_COPIES, 70, 89, 70, 22);
-    put(L"STATIC", L"Gap mm", 0, 170, 92, 76, 18);
-    put(L"EDIT", fmt(L"%.6g", prm.gap).c_str(), ID_GAP, 258, 89, 70, 22);
-    put(L"BUTTON", L"Select all", ID_ALL, 16, 119, 152, 26);
-    put(L"BUTTON", L"Select none", ID_NONE, 176, 119, 152, 26);
-    put(L"BUTTON", L"Reverse direction", ID_REVERSE, 16, 149, 152, 26);
-    put(L"BUTTON", L"Next start corner", ID_NEXTSTART, 176, 149, 152, 26);
-
-    put(L"BUTTON", L"Home machine", ID_HOME, 16, 206, 312, 32, 0, bold);
-    put(L"BUTTON", L"< Back (hold)", ID_JOGB, 16, 244, 152, 28);
-    put(L"BUTTON", L"Feed (hold) >", ID_JOGF, 176, 244, 152, 28);
-    put(L"EDIT", L"100", ID_DIST, 16, 279, 60, 22);
-    put(L"STATIC", L"mm", 0, 81, 282, 26, 18);
-    put(L"BUTTON", L"Feed", ID_FEEDBY, 110, 277, 58, 26);
-    put(L"BUTTON", L"Retract strip", ID_RETRACT, 176, 277, 152, 26);
-    put(L"BUTTON", L"Clamp", ID_CLAMP, 16, 308, 100, 26);
-    put(L"BUTTON", L"Cutter motor", ID_SPINDLE, 122, 308, 100, 26);
-    put(L"BUTTON", L"Test slot", ID_TESTSLOT, 228, 308, 100, 26);
-    put(L"EDIT", L"0", ID_ANGLE, 16, 341, 60, 22);
-    put(L"STATIC", L"deg", 0, 81, 344, 26, 18);
-    put(L"BUTTON", L"Move bender", ID_BEND, 110, 339, 218, 26);
-
-    put(L"BUTTON", L"START", ID_START, 16, 398, 204, 40, 0, big);
-    put(L"BUTTON", L"Pause", ID_PAUSE, 228, 398, 100, 40);
-    put(L"BUTTON", L"STOP   (Esc)", ID_STOP, 16, 444, 312, 44, BS_OWNERDRAW, big);
-    int hold[] = {ID_JOGF, ID_JOGB};
-    for (int i = 0; i < 2; i++)
-        buttonProc = (WNDPROC)SetWindowLongPtrW(GetDlgItem(wnd, hold[i]), GWLP_WNDPROC, (LONG_PTR)holdProc);
+    const int f[] = {ID_SCALE, ID_COPIES, ID_OFFSET, ID_GAP};
+    const W v[] = {L"1", L"1", fmt(L"%.6g", prm.offset), fmt(L"%.6g", prm.gap)};
+    for (int i = 0; i < 4; i++) place(edit(wnd, v[i], f[i], 0, 0, 67, 30), 24 + 75 * i, 62, 67, 30, false, true);
+    struct B { int id; const wchar_t* t; int x, y, w, h; Style s; HFONT f; };
+    const B b[] = {
+        {ID_ALL, L"Select all", 24, 102, 76, 32, NORMAL, 0}, {ID_NONE, L"Clear", 104, 102, 52, 32, NORMAL, 0},
+        {ID_REVERSE, L"Reverse", 160, 102, 66, 32, NORMAL, 0}, {ID_NEXTSTART, L"Next corner", 230, 102, 86, 32, NORMAL, 0},
+        {ID_HOME, L"Home machine", 24, 188, 292, 38, PRIMARY, strong},
+        {ID_JOGB, L"\x00AB  Back (hold)", 24, 234, 142, 36, NORMAL, 0}, {ID_JOGF, L"Feed (hold)  \x00BB", 174, 234, 142, 36, NORMAL, 0},
+        {ID_FEEDBY, L"Feed", 110, 278, 56, 32, NORMAL, 0}, {ID_RETRACT, L"Retract strip", 174, 278, 142, 32, NORMAL, 0},
+        {ID_CLAMP, L"Clamp", 24, 318, 92, 32, NORMAL, 0}, {ID_SPINDLE, L"Cutter motor", 120, 318, 100, 32, NORMAL, 0}, {ID_TESTSLOT, L"Test slot", 224, 318, 92, 32, NORMAL, 0},
+        {ID_BEND, L"Move bender", 110, 358, 206, 32, NORMAL, 0}};
+    for (size_t i = 0; i < sizeof b / sizeof b[0]; i++) {
+        if (b[i].id == ID_FEEDBY) place(edit(wnd, L"100", ID_DIST, 0, 0, 56, 32), 24, 278, 56, 32, false, true);
+        if (b[i].id == ID_BEND) place(edit(wnd, L"0", ID_ANGLE, 0, 0, 56, 32), 24, 358, 56, 32, false, true);
+        place(button(wnd, b[i].t, b[i].id, 0, 0, b[i].w, b[i].h, b[i].s, CARD, b[i].f), b[i].x, b[i].y, b[i].w, b[i].h);
+    }
+    setHold(GetDlgItem(wnd, ID_JOGF), jogDown, jogUp);
+    setHold(GetDlgItem(wnd, ID_JOGB), jogDown, jogUp);
+    place(button(wnd, L"START", ID_START, 0, 0, 200, 48, NORMAL, CARD, title), 24, 74, 200, 48, true);
+    place(button(wnd, L"Pause", ID_PAUSE, 0, 0, 84, 48, NORMAL, CARD, strong), 232, 74, 84, 48, true);
+    place(button(wnd, L"STOP   (Esc)", ID_STOP, 0, 0, 292, 46, DANGER, CARD, title), 24, 130, 292, 46, true);
 }
+static int panelLeft(const RECT& r) { return std::max<int>(300, r.right - PANEL); }
+static int jobTop(const RECT& r) { return std::max<int>(TOP + 412, r.bottom - JOB_H - 12); }
 
 static void layout() {
     RECT r;
     GetClientRect(wnd, &r);
-    int left = std::max(200L, r.right - PANEL);
-    MoveWindow(view, 0, 0, left, r.bottom - BAR, TRUE);
-    for (size_t i = 0; i < placed.size(); i++)
-        MoveWindow(placed[i].h, left + placed[i].x, placed[i].y, placed[i].w, placed[i].hgt, TRUE);
+    int left = panelLeft(r);
+    MoveWindow(view, 0, TOP, left, std::max<int>(50, r.bottom - BAR - TOP), TRUE);
+    for (size_t i = 0; i < placed.size(); i++) {
+        const Placed& p = placed[i];
+        int y = p.y + (p.bottom ? jobTop(r) : TOP);
+        if (p.field) ui::moveEdit(p.h, left + p.x, y, p.w, p.hgt); else MoveWindow(p.h, left + p.x, y, p.w, p.hgt, TRUE);
+    }
     InvalidateRect(wnd, 0, TRUE);
 }
 
+static bool jobReady() { return !job.ops.empty() && job.error.empty(); }
+
 static void lamp(HDC d, int x, int y, const wchar_t* t, bool on, COLORREF c) {
-    POINT p = {x + 6, y + 8};
-    dot(d, p, 6, on ? c : RGB(205, 210, 215));
-    textAt(d, x + 18, y, t, C_TEXT, font);
+    ui::circle(d, x + 5, y + 9, 4.5, on ? c : RGB(200, 208, 205));
+    RECT q = {x + 14, y, x + 90, y + 18};
+    ui::text(d, t, q, ui::small_, on ? ui::INK : ui::MUTED);
 }
 static void paintMain(HDC d, const RECT& r) {
-    HBRUSH face = GetSysColorBrush(COLOR_BTNFACE);
-    int left = std::max(200L, r.right - PANEL);
-    RECT a = {left, 0, r.right, r.bottom}, b = {0, r.bottom - BAR, left, r.bottom};
-    FillRect(d, &a, face);
-    FillRect(d, &b, face);
-    SetBkMode(d, TRANSPARENT);
-    static const struct { const wchar_t* t; int y, h; } box[] = {{L"Drawing", 12, 170}, {L"Set up", 194, 180}, {L"Job", 386, 110}};
-    for (int i = 0; i < 3; i++) {
-        RECT f = {left + 6, box[i].y, left + 338, box[i].y + box[i].h};
-        FrameRect(d, &f, GetSysColorBrush(COLOR_BTNSHADOW));
-        SIZE z;
-        SelectObject(d, bold);
-        GetTextExtentPoint32W(d, box[i].t, (int)wcslen(box[i].t), &z);
-        RECT g = {left + 14, box[i].y - 1, left + 22 + z.cx, box[i].y + 2};
-        FillRect(d, &g, face);
-        textAt(d, left + 18, box[i].y - 8, box[i].t, C_TEXT, bold);
+    using namespace ui;
+    const int left = panelLeft(r), jt = jobTop(r);
+    HBRUSH page = CreateSolidBrush(PAGE), head = CreateSolidBrush(HEAD), white = CreateSolidBrush(CARD), rule = CreateSolidBrush(LINE);
+    RECT h = {0, 0, r.right, TOP}, p = {left, TOP, r.right, r.bottom}, b = {0, r.bottom - BAR, left, r.bottom};
+    FillRect(d, &h, head); FillRect(d, &p, page); FillRect(d, &b, white);
+    // Name and connection.
+    DrawIconEx(d, 16, 13, (HICON)LoadImageW(inst, MAKEINTRESOURCEW(1), IMAGE_ICON, 32, 32, LR_SHARED), 32, 32, 0, 0, DI_NORMAL);
+    RECT n1 = {58, 11, 196, 31}, n2 = {58, 30, 196, 47};
+    ui::text(d, L"Dobosen Control", n1, strong, RGB(255, 255, 255));
+    ui::text(d, L"DBX-A130", n2, small_, RGB(150, 168, 172));
+    const W st = simulated ? L"Simulation" : L"Machine connected";
+    int w = ui::width(d, st, strong) + 42;
+    RECT pill = {r.right - 16 - w, 14, r.right - 16, 44}, pt = {pill.left + 28, 14, pill.right, 44};
+    if (pill.left > 764) {
+        ui::round(d, pill, 15, HEAD2, simulated ? RGB(240, 160, 50) : RGB(60, 190, 120));
+        circle(d, pill.left + 16, 29, 4.5, simulated ? RGB(240, 160, 50) : RGB(60, 190, 120));
+        ui::text(d, st, pt, strong, RGB(255, 255, 255));
     }
-    // Message line.
-    COLORREF c = shown.state == ST_FAULT ? RGB(190, 40, 40) : shown.state == ST_IDLE ? C_TEXT : RGB(20, 110, 60);
-    int y = r.bottom - BAR + 8;
-    RECT mr = {12, y, left - 12, y + 40};
-    SelectObject(d, bold);
-    SetTextColor(d, c);
-    SetTextAlign(d, TA_LEFT);
-    DrawTextW(d, wide(shown.message).c_str(), -1, &mr, DT_WORDBREAK | DT_NOPREFIX | DT_END_ELLIPSIS | DT_EDITCONTROL);
-    W t = simulated ? L"SIMULATION - no machine connected" : wide("Machine: ") + cardInfo;
-    textAt(d, 12, r.bottom - 24, t, simulated ? RGB(200, 100, 0) : RGB(90, 98, 106), simulated ? bold : font);
-    if (shown.state == ST_RUNNING || shown.state == ST_PAUSED)
-        textAt(d, left - 12, r.bottom - 24, fmt(L"Step %.0f of %.0f", shown.op + 1, shown.opCount), C_TEXT, font, TA_RIGHT);
-    // Job summary and machine state in the panel.
-    y = 502;
-    int x = left + 16;
-    if (!job.error.empty()) textAt(d, x, y, wide(job.error), RGB(190, 40, 40), font);
-    else if (!job.pieceStart.empty())
-        textAt(d, x, y, fmt(L"%.0f piece(s), %.0f slots, %.0f mm of strip", job.pieceStart.size(), job.slots.size(), job.stripLength + prm[BEND_DIST] + prm.gap), C_TEXT, font);
-    else textAt(d, x, y, L"No contour selected", RGB(120, 128, 136), font);
-    y += 20;
-    RECT wr = {x, y, r.right - 10, y + 48};
-    if (!job.warnings.empty()) {
-        W all;
-        for (size_t i = 0; i < job.warnings.size(); i++) if (all.find(wide(job.warnings[i])) == W::npos) all += (all.empty() ? L"" : L"  ") + wide(job.warnings[i]);
-        SelectObject(d, font);
-        SetTextColor(d, RGB(176, 96, 0));
-        SetTextAlign(d, TA_LEFT);
-        DrawTextW(d, all.c_str(), -1, &wr, DT_WORDBREAK | DT_NOPREFIX | DT_END_ELLIPSIS | DT_EDITCONTROL);
+    // Cards.
+    RECT c1 = {left + 12, TOP + 12, left + 328, TOP + 146}, c2 = {left + 12, TOP + 154, left + 328, TOP + 402}, c3 = {left + 12, jt, left + 328, jt + JOB_H};
+    ui::round(d, c1, 8, CARD, LINE); ui::round(d, c2, 8, CARD, LINE); ui::round(d, c3, 8, CARD, LINE);
+    RECT t1 = {c1.left + 12, c1.top + 7, c1.right, c1.top + 29}, t2 = {c2.left + 12, c2.top + 8, c2.right - 12, c2.top + 30};
+    ui::text(d, L"Drawing", t1, strong, INK);
+    ui::text(d, L"Machine", t2, strong, INK);
+    ui::text(d, shown.homed ? L"homed" : L"not homed", t2, small_, shown.homed ? GREEN : AMBER, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    if (!fileName.empty()) { RECT q = {t1.left + 70, t1.top, c1.right - 12, t1.bottom}; ui::text(d, fileName, q, small_, MUTED, DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS); }
+    const wchar_t* cap[] = {L"Scale", L"Copies", L"Offset mm", L"Gap mm"};
+    for (int i = 0; i < 4; i++) { RECT q = {left + 24 + 75 * i, TOP + 43, left + 98 + 75 * i, TOP + 60}; ui::text(d, cap[i], q, small_, MUTED); }
+    RECT mm = {left + 85, TOP + 278, left + 110, TOP + 310}, dg = {left + 85, TOP + 358, left + 110, TOP + 390};
+    ui::text(d, L"mm", mm, small_, MUTED);
+    ui::text(d, L"deg", dg, small_, MUTED);
+    paintFields(wnd, d);
+    // Job.
+    RECT js = {c3.left + 12, jt + 9, c3.right - 12, jt + 31}, jw = {js.left, jt + 32, js.right, jt + 68};
+    if (!job.error.empty()) ui::text(d, wide(job.error), js, strong, RED, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    else if (!job.pieceStart.empty()) {
+        double m = (job.stripLength + prm[BEND_DIST] + prm.gap) / 1000;
+        ui::text(d, fmt(job.pieceStart.size() == 1 ? L"%.0f piece" : L"%.0f pieces", job.pieceStart.size()), js, strong, INK);
+        ui::text(d, fmt(L"%.0f slots  \x00B7  %.2f m of strip", job.slots.size(), m), js, small_, MUTED, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    } else ui::text(d, drawing.contours.empty() ? L"No drawing open" : L"Nothing selected", js, strong, MUTED);
+    W all;
+    for (size_t i = 0; i < job.warnings.size(); i++) if (all.find(wide(job.warnings[i])) == W::npos) all += (all.empty() ? L"" : L"  ") + wide(job.warnings[i]);
+    if (!all.empty()) ui::text(d, all, jw, small_, AMBER, DT_WORDBREAK | DT_END_ELLIPSIS | DT_EDITCONTROL);
+    // Status bar.
+    RECT e = {0, b.top, left, b.top + 1};
+    FillRect(d, &e, rule);
+    const bool work = shown.state == ST_RUNNING || shown.state == ST_PAUSED;
+    const COLORREF sc = shown.state == ST_FAULT ? RED : shown.state == ST_PAUSED ? AMBER : shown.state == ST_IDLE ? (shown.homed ? GREEN : AMBER) : BLUE;
+    if (work && shown.opCount > 0) {
+        RECT g = {0, b.top, (LONG)((double)left * shown.op / shown.opCount), b.top + 5}, k = {0, b.top, left, b.top + 5};
+        FillRect(d, &k, page);
+        HBRUSH q = CreateSolidBrush(shown.state == ST_PAUSED ? AMBER : GREEN);
+        FillRect(d, &g, q);
+        DeleteObject(q);
     }
-    y += 54;
-    textAt(d, x, y, fmt(L"Strip  %.2f mm", shown.pos[AX_FEED]), C_TEXT, font);
-    textAt(d, x + 160, y, fmt(L"Encoder  %.2f mm", shown.encoder), C_TEXT, font);
-    textAt(d, x, y + 18, fmt(L"Bender  %.2f deg", shown.pos[AX_BEND]), C_TEXT, font);
-    textAt(d, x + 160, y + 18, fmt(L"Cutter  %.1f mm / %.1f deg", shown.pos[AX_LIFT], shown.pos[AX_SWING]), C_TEXT, font);
-    y += 42;
-    COLORREF g = C_DONE, o = RGB(230, 126, 34);
-    lamp(d, x, y, L"Homed", shown.homed, g);
-    lamp(d, x + 80, y, L"Clamped", (shown.inputs >> IN_CLAMPED) & 1, g);
-    lamp(d, x + 166, y, L"Clamp valve", (shown.outputs >> OUT_CLAMP) & 1, o);
-    lamp(d, x + 262, y, L"Motor", (shown.outputs >> OUT_SPINDLE) & 1, o);
-    lamp(d, x, y + 20, L"Bender 0", (shown.inputs >> IN_BEND_HOME) & 1, g);
-    lamp(d, x + 80, y + 20, L"Cutter 0", (shown.inputs >> IN_LIFT_HOME) & 1, g);
-    lamp(d, x + 166, y + 20, L"Swing 0", (shown.inputs >> IN_SWING_HOME) & 1, g);
-    lamp(d, x + 262, y + 20, L"Button", ((shown.inputs >> IN_BTN_FEED) & 3) != 0, g);
+    circle(d, 24, b.top + 27, 6, sc);
+    RECT msg = {40, b.top + 12, left - (work ? 170 : 16), b.top + 42};
+    const bool lng = ui::width(d, wide(shown.message), title) > msg.right - msg.left;   // long fault texts get two small lines
+    ui::text(d, wide(shown.message), msg, lng ? strong : title, shown.state == ST_FAULT ? RED : INK,
+             lng ? DT_WORDBREAK | DT_END_ELLIPSIS | DT_EDITCONTROL : DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    if (work) {
+        size_t k = 0;
+        while (k + 1 < job.pieceStart.size() && shown.feed >= job.pieceStart[k + 1]) k++;
+        RECT q = {left - 166, b.top + 12, left - 16, b.top + 42};
+        ui::text(d, fmt(L"Piece %.0f of %.0f   %.0f %%", k + 1., job.pieceStart.size(), shown.opCount ? 100. * shown.op / shown.opCount : 0), q, strong, MUTED, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+    }
+    const wchar_t* rn[] = {L"Strip", L"Encoder", L"Bender", L"Cutter", L"Swing"};
+    const W rv[] = {fmt(L"%.1f mm", shown.pos[AX_FEED]), fmt(L"%.1f mm", shown.encoder), fmt(L"%.1f\x00B0", shown.pos[AX_BEND]), fmt(L"%.1f mm", shown.pos[AX_LIFT]), fmt(L"%.1f\x00B0", shown.pos[AX_SWING])};
+    const int rx[] = {16, 104, 192, 262, 338};
+    for (int i = 0; i < 5; i++) {
+        RECT a = {rx[i], b.top + 48, rx[i] + 86, b.top + 63}, v = {rx[i], b.top + 63, rx[i] + 90, b.top + 83};
+        ui::text(d, rn[i], a, small_, MUTED);
+        ui::text(d, rv[i], v, strong, INK);
+    }
+    const struct { const wchar_t* t; bool on; COLORREF c; } l[] = {
+        {L"Homed", shown.homed, GREEN}, {L"Clamped", ((shown.inputs >> IN_CLAMPED) & 1) != 0, GREEN}, {L"Motor", ((shown.outputs >> OUT_SPINDLE) & 1) != 0, AMBER},
+        {L"Button", ((shown.inputs >> IN_BTN_FEED) & 3) != 0, GREEN}, {L"Bender 0", ((shown.inputs >> IN_BEND_HOME) & 1) != 0, GREEN},
+        {L"Cutter 0", ((shown.inputs >> IN_LIFT_HOME) & 1) != 0, GREEN}, {L"Swing 0", ((shown.inputs >> IN_SWING_HOME) & 1) != 0, GREEN},
+        {L"Valve", ((shown.outputs >> OUT_CLAMP) & 1) != 0, AMBER}};
+    for (int i = 0; i < 8; i++) lamp(d, std::max(404, left - 276) + 68 * (i % 4), b.top + 47 + 19 * (i / 4), l[i].t, l[i].on, l[i].c);
+    DeleteObject(page); DeleteObject(head); DeleteObject(white); DeleteObject(rule);
 }
 
 static void loadDrawing(const W& path) {
@@ -951,7 +939,7 @@ static void startJob() {
     if (!shown.homed) { info(L"Home the machine first.", MB_ICONWARNING); return; }
     W s = fromUtf8(prm.profiles[prm.current].name) + fmt(L": start %.0f piece(s), %.2f m?\n\n", job.pieceStart.size(), (job.stripLength + prm[BEND_DIST] + prm.gap) / 1000);
     if (!simulated) s += L"- The strip is in the rollers and reaches past the cutter.\n- The cover is closed and nobody reaches into the machine.\n- Compressed air is on.";
-    if (!ask(s)) return;
+    if (!ask(s, L"Start")) return;
     Command c(CMD_RUN);
     c.ops = job.ops;
     if (post(c)) jobRunning = true;
@@ -971,7 +959,7 @@ static void calibrate() {
         p.v[ENC_PPU] = enc * prm[ENC_PPU] / m;
         s += fmt(L"Encoder: %.4f -> %.4f pulses per mm\n", prm[ENC_PPU], p[ENC_PPU]);
     }
-    if (ask(s + L"\nUse these values?") && applySettings(p, wnd)) lastFeed = 0;
+    if (ask(s + L"\nUse these values?", L"Use them") && applySettings(p, wnd)) lastFeed = 0;
 }
 
 static double arcRadius;      // of the last test arc; negative = right bend
@@ -979,7 +967,7 @@ static void testArc(bool left) {
     if (!editable()) return;
     double r = prm[TEST_R];
     if (!promptNumber(wnd, left ? L"Test arc, left bend" : L"Test arc, right bend",
-                      L"Radius of the test arc in mm. The piece is about 200 mm long.\nAfter making it, measure the radius and use Test > Enter test arc result.", r)) return;
+                      L"Radius of the test arc in mm. The piece is about 200 mm long.\nAfter making it, measure the radius and use Tests > Enter test arc result.", r)) return;
     if (r < 8 || r > 500) { info(L"Choose a radius between 8 and 500 mm.", MB_ICONWARNING); return; }
     Contour c;
     double sweep = std::min(200 / r, 5.), side = left ? 1 : -1;
@@ -996,7 +984,7 @@ static void testArc(bool left) {
 }
 static void arcResult() {
     if (!editable()) return;
-    if (arcRadius == 0) { info(L"Make a test arc first: Test > Test arc."); return; }
+    if (arcRadius == 0) { info(L"Make a test arc first: Tests > Test arc."); return; }
     double want = std::fabs(arcRadius), got = want;
     if (!promptNumber(wnd, L"Test arc result", fmt(L"The arc was meant to have a radius of %.4g mm.\nWhich radius did you measure, in mm? (Lay it on a drawn circle.)", want), got)) return;
     Params p = prm;
@@ -1005,7 +993,7 @@ static void arcResult() {
     if (!e.empty()) { info(wide(e), MB_ICONWARNING); return; }
     ParamId k = left ? K_POSCONT : K_NEGCONT;
     if (ask(W(left ? L"Left" : L"Right") + fmt(L" bends: strength %.1f %% -> %.1f %%\n\nUse this for \"", prm[k] * 100, p[k] * 100) +
-            fromUtf8(prm.profiles[prm.current].name) + L"\"? Then make another test arc to check."))
+            fromUtf8(prm.profiles[prm.current].name) + L"\"? Then make another test arc to check.", L"Use it"))
         applySettings(p, wnd);
 }
 
@@ -1049,18 +1037,18 @@ static void command(int id) {
         case ID_BUTTONS:
             buttonsOn = !buttonsOn;
             ctl->enableButtons(buttonsOn);
-            CheckMenuItem(GetMenu(wnd), ID_BUTTONS, buttonsOn ? MF_CHECKED : MF_UNCHECKED);
+            CheckMenuItem(moreMenu, ID_BUTTONS, buttonsOn ? MF_CHECKED : MF_UNCHECKED);
             break;
         case ID_TESTARC: testArc(true); break;
         case ID_TESTARCR: testArc(false); break;
         case ID_ARCRESULT: arcResult(); break;
         case ID_SWING0: post(Command(CMD_AXIS_TO, AX_SWING, 0)); break;
         case ID_SWING180:
-            if (ask(L"This turns the cutter head to the back of the strip (180 degrees), as needed for inside corners.\n\nRemove the strip, watch the cutter, and be ready to press the emergency stop. Turn it now?"))
+            if (ask(L"This turns the cutter head to the back of the strip (180 degrees), as needed for inside corners.\n\nRemove the strip, watch the cutter, and be ready to press the emergency stop.", L"Turn it"))
                 post(Command(CMD_AXIS_TO, AX_SWING, 180));
             break;
         case ID_HELPTEXT: info(HELP); break;
-        case ID_ABOUT: info(L"Dobosen Control 1.3\nfor the DBX-A130 / A130X with ADTECH ADT-8940A1 card\n\n" + cardInfo + L"\n\n" + cardDetails); break;
+        case ID_ABOUT: info(L"Dobosen Control 2.0\nfor the DBX-A130 / A130X with ADTECH ADT-8940A1 card\n\n" + cardInfo + L"\n\n" + cardDetails); break;
         case ID_ALL: if (editable()) { chosen.clear(); for (size_t i = 0; i < drawing.contours.size(); i++) chosen.push_back((int)i); replan(); } break;
         case ID_NONE: if (editable()) { chosen.clear(); replan(); } break;
         case ID_REVERSE: if (editable()) { for (size_t i = 0; i < chosen.size(); i++) doReverse(base.contours[chosen[i]], 0); rescale(); replan(); } break;
@@ -1073,19 +1061,27 @@ static void command(int id) {
             rescale(); replan();
             break;
         case ID_STRIP: {
-            int m = (int)SendDlgItemMessageW(wnd, ID_STRIP, CB_GETCURSEL, 0, 0);
+            int m = ui::selected(GetDlgItem(wnd, ID_STRIP));
             if (m == prm.current) break;
             Params q = prm;
             q.selectProfile(m);
-            if (!editable() || !applySettings(q, wnd)) SendDlgItemMessageW(wnd, ID_STRIP, CB_SETCURSEL, prm.current, 0);
+            if (!editable() || !applySettings(q, wnd)) ui::select(GetDlgItem(wnd, ID_STRIP), prm.current);
             break;
         }
         case ID_STRIPSET: if (editable()) stripDialog(); break;
+        case ID_TESTS: case ID_MORE: {
+            RECT b;
+            GetWindowRect(GetDlgItem(wnd, id), &b);
+            TrackPopupMenu(id == ID_TESTS ? testMenu : moreMenu, TPM_LEFTALIGN | TPM_TOPALIGN, b.left, b.bottom + 2, 0, wnd, 0);
+            break;
+        }
         case ID_START: startJob(); break;
-        case ID_PAUSE: if (shown.state == ST_PAUSED) ctl->pause(false); else if (jobRunning) ctl->pause(true); break;
+        case ID_PAUSE: if (shown.state == ST_PAUSED || pausing) { ctl->pause(false); pausing = false; }
+            else if (jobRunning) { ctl->pause(true); pausing = true; }
+            break;
         case ID_STOP: ctl->stop(); break;
         case ID_HOME:
-            if (simulated || ask(L"Home the machine?\n\nThe cutter goes up, the clamp opens, then the cutter swing and the bender move. Keep hands clear."))
+            if (simulated || ask(L"Home the machine?\n\nThe cutter goes up, the clamp opens, then the cutter swing and the bender move. Keep hands clear.", L"Home"))
                 post(Command(CMD_HOME));
             break;
         case ID_FEEDBY: {
@@ -1099,7 +1095,7 @@ static void command(int id) {
         case ID_CLAMP: post(Command(CMD_OUTPUT, OUT_CLAMP, !((shown.outputs >> OUT_CLAMP) & 1))); break;
         case ID_SPINDLE: {
             bool on = (shown.outputs >> OUT_SPINDLE) & 1;
-            if (on || simulated || ask(L"Switch the cutter motor on?")) post(Command(CMD_OUTPUT, OUT_SPINDLE, !on));
+            if (on || simulated || ask(L"Switch the cutter motor on?", L"Switch on")) post(Command(CMD_OUTPUT, OUT_SPINDLE, !on));
             break;
         }
         case ID_BEND: post(Command(CMD_AXIS_TO, AX_BEND, field(ID_ANGLE, 0))); break;
@@ -1148,23 +1144,41 @@ static void tick() {
     bool same = s.message == shown.message && s.state == shown.state && s.inputs == shown.inputs && s.outputs == shown.outputs &&
                 s.homed == shown.homed && s.op == shown.op && s.encoder == shown.encoder;
     for (int i = 1; i < 5; i++) same = same && s.pos[i] == shown.pos[i];
+    // While a job runs, everything but Pause and STOP is locked. The feed buttons must stay
+    // enabled during short commands: they are being held then.
+    static bool locked = false;
+    if (work != locked) {
+        locked = work;
+        const int ids[] = {ID_OPEN, ID_STRIP, ID_STRIPSET, ID_TESTS, ID_MORE, ID_SCALE, ID_COPIES, ID_OFFSET, ID_GAP, ID_ALL, ID_NONE, ID_REVERSE, ID_NEXTSTART, ID_HOME,
+                           ID_JOGB, ID_JOGF, ID_DIST, ID_FEEDBY, ID_RETRACT, ID_CLAMP, ID_SPINDLE, ID_TESTSLOT, ID_ANGLE, ID_BEND, ID_START};
+        for (size_t i = 0; i < sizeof ids / sizeof ids[0]; i++) EnableWindow(GetDlgItem(wnd, ids[i]), !work);
+        InvalidateRect(wnd, 0, FALSE);
+    }
+    // The next sensible step is green: home first, then start.
+    ui::restyle(GetDlgItem(wnd, ID_HOME), s.homed ? ui::NORMAL : ui::PRIMARY, L"Home machine");
+    ui::restyle(GetDlgItem(wnd, ID_START), s.homed && jobReady() ? ui::PRIMARY : ui::NORMAL, L"START");
+    if (!work || s.state == ST_PAUSED) pausing = false;
+    ui::restyle(GetDlgItem(wnd, ID_PAUSE), s.state == ST_PAUSED || pausing ? ui::ACTIVE : ui::NORMAL, s.state == ST_PAUSED ? L"Continue" : pausing ? L"Pausing..." : L"Pause");
+    EnableWindow(GetDlgItem(wnd, ID_PAUSE), work);
+    const bool cl = (s.outputs >> OUT_CLAMP) & 1, sp = (s.outputs >> OUT_SPINDLE) & 1;
+    ui::restyle(GetDlgItem(wnd, ID_CLAMP), cl ? ui::ACTIVE : ui::NORMAL, cl ? L"Release" : L"Clamp");
+    ui::restyle(GetDlgItem(wnd, ID_SPINDLE), sp ? ui::ACTIVE : ui::NORMAL, sp ? L"Motor off" : L"Cutter motor");
     if (same) return;
+    const bool homeChanged = s.homed != shown.homed;
     shown = s;
     RECT r;
     GetClientRect(wnd, &r);
-    int left = std::max(200L, r.right - PANEL);
-    RECT a = {left, 498, r.right, r.bottom}, b = {0, r.bottom - BAR, left, r.bottom};
-    InvalidateRect(wnd, &a, FALSE);
+    RECT b = {0, r.bottom - BAR, panelLeft(r), r.bottom};
     InvalidateRect(wnd, &b, FALSE);
-    SetDlgItemTextW(wnd, ID_PAUSE, s.state == ST_PAUSED ? L"Continue" : L"Pause");
-    SetDlgItemTextW(wnd, ID_CLAMP, (s.outputs >> OUT_CLAMP) & 1 ? L"Release clamp" : L"Clamp");
-    SetDlgItemTextW(wnd, ID_SPINDLE, (s.outputs >> OUT_SPINDLE) & 1 ? L"Motor off" : L"Cutter motor");
+    if (homeChanged) InvalidateRect(wnd, 0, FALSE);
 }
 
 static LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    LRESULT z;
+    if (ui::handle(h, m, w, l, &z)) return z;
     switch (m) {
         case WM_SIZE: if (view) layout(); return 0;
-        case WM_GETMINMAXINFO: ((MINMAXINFO*)l)->ptMinTrackSize.x = 900; ((MINMAXINFO*)l)->ptMinTrackSize.y = 710; return 0;
+        case WM_GETMINMAXINFO: ((MINMAXINFO*)l)->ptMinTrackSize.x = 1000; ((MINMAXINFO*)l)->ptMinTrackSize.y = 700; return 0;
         case WM_ERASEBKGND: return 1;
         case WM_PAINT: {
             PAINTSTRUCT ps;
@@ -1182,18 +1196,6 @@ static LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             EndPaint(h, &ps);
             return 0;
         }
-        case WM_CTLCOLORSTATIC: SetBkMode((HDC)w, TRANSPARENT); return (LRESULT)GetSysColorBrush(COLOR_BTNFACE);
-        case WM_DRAWITEM: {
-            DRAWITEMSTRUCT* i = (DRAWITEMSTRUCT*)l;
-            HBRUSH b = CreateSolidBrush(i->itemState & ODS_SELECTED ? RGB(150, 25, 25) : RGB(200, 40, 40));
-            FillRect(i->hDC, &i->rcItem, b);
-            DeleteObject(b);
-            SetBkMode(i->hDC, TRANSPARENT);
-            SetTextColor(i->hDC, RGB(255, 255, 255));
-            SelectObject(i->hDC, big);
-            DrawTextW(i->hDC, L"STOP   (Esc)", -1, &i->rcItem, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
-            return TRUE;
-        }
         case WM_COMMAND:
             if (HIWORD(w) == EN_CHANGE && l) fieldsChanged(LOWORD(w));
             else if (HIWORD(w) == EN_KILLFOCUS && (LOWORD(w) == ID_OFFSET || LOWORD(w) == ID_GAP)) saveSettings();
@@ -1207,7 +1209,7 @@ static LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             return 0;
         }
         case WM_CLOSE:
-            if (jobRunning && !ask(L"A job is running. Stop it and close the program?")) return 0;
+            if (jobRunning && !ask(L"A job is running. Stop it and close the program?", L"Stop and close")) return 0;
             DestroyWindow(h);
             return 0;
         case WM_DESTROY: PostQuitMessage(0); return 0;
@@ -1215,34 +1217,27 @@ static LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     return DefWindowProcW(h, m, w, l);
 }
 
-static HMENU buildMenu() {
-    HMENU b = CreateMenu(), f = CreatePopupMenu(), s = CreatePopupMenu(), t = CreatePopupMenu(), h = CreatePopupMenu();
-    AppendMenuW(f, MF_STRING, ID_OPEN, L"&Open drawing...\tCtrl+O");
-    AppendMenuW(f, MF_STRING, ID_SAVETEXT, L"&Save job as text...");
-    AppendMenuW(f, MF_SEPARATOR, 0, 0);
-    AppendMenuW(f, MF_STRING, ID_EXIT, L"E&xit");
-    AppendMenuW(s, MF_STRING, ID_STRIPSET, L"&Strip and cut settings...");
-    AppendMenuW(s, MF_STRING, ID_SETTINGS, L"All &machine settings (experts)...");
-    AppendMenuW(s, MF_STRING, ID_CALIBRATE, L"&Calibrate feed...");
-    AppendMenuW(s, MF_STRING, ID_IMPORT, L"&Import from original program...");
-    AppendMenuW(s, MF_SEPARATOR, 0, 0);
-    AppendMenuW(s, MF_STRING, ID_NOTEPAD, L"Edit settings and bend table in &Notepad");
-    AppendMenuW(s, MF_STRING, ID_RELOAD, L"&Reload settings file");
+static void buildMenus() {
+    HMENU t = testMenu = CreatePopupMenu(), m = moreMenu = CreatePopupMenu();
     AppendMenuW(t, MF_STRING, ID_TESTARC, L"Test arc, &left bend...");
     AppendMenuW(t, MF_STRING, ID_TESTARCR, L"Test arc, &right bend...");
     AppendMenuW(t, MF_STRING, ID_ARCRESULT, L"&Enter test arc result...");
     AppendMenuW(t, MF_SEPARATOR, 0, 0);
+    AppendMenuW(t, MF_STRING, ID_CALIBRATE, L"&Calibrate feed length...");
+    AppendMenuW(t, MF_SEPARATOR, 0, 0);
     AppendMenuW(t, MF_STRING, ID_SWING180, L"Turn cutter to the &back (180 deg)");
     AppendMenuW(t, MF_STRING, ID_SWING0, L"Turn cutter to the &front (0 deg)");
-    AppendMenuW(t, MF_SEPARATOR, 0, 0);
-    AppendMenuW(t, MF_STRING | MF_CHECKED, ID_BUTTONS, L"Use the feed buttons on the &machine");
-    AppendMenuW(h, MF_STRING, ID_HELPTEXT, L"&How to use\tF1");
-    AppendMenuW(h, MF_STRING, ID_ABOUT, L"&About");
-    AppendMenuW(b, MF_POPUP, (UINT_PTR)f, L"&File");
-    AppendMenuW(b, MF_POPUP, (UINT_PTR)s, L"&Settings");
-    AppendMenuW(b, MF_POPUP, (UINT_PTR)t, L"&Test");
-    AppendMenuW(b, MF_POPUP, (UINT_PTR)h, L"&Help");
-    return b;
+    AppendMenuW(m, MF_STRING, ID_HELPTEXT, L"&How to use\tF1");
+    AppendMenuW(m, MF_STRING, ID_SAVETEXT, L"&Save job as text...");
+    AppendMenuW(m, MF_STRING | MF_CHECKED, ID_BUTTONS, L"Use the feed &buttons on the machine");
+    AppendMenuW(m, MF_SEPARATOR, 0, 0);
+    AppendMenuW(m, MF_STRING, ID_SETTINGS, L"All &machine settings (experts)...");
+    AppendMenuW(m, MF_STRING, ID_NOTEPAD, L"Edit settings and bend table in &Notepad");
+    AppendMenuW(m, MF_STRING, ID_RELOAD, L"&Reload settings file");
+    AppendMenuW(m, MF_STRING, ID_IMPORT, L"&Import from the original program...");
+    AppendMenuW(m, MF_SEPARATOR, 0, 0);
+    AppendMenuW(m, MF_STRING, ID_ABOUT, L"&About");
+    AppendMenuW(m, MF_STRING, ID_EXIT, L"E&xit");
 }
 
 int WINAPI WinMain(HINSTANCE hi, HINSTANCE, LPSTR, int show) {
@@ -1277,7 +1272,7 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE, LPSTR, int show) {
     if (GetFileAttributesExW(lp.c_str(), GetFileExInfoStandard, &fa) && fa.nFileSizeLow > 5000000) MoveFileExW(lp.c_str(), (lp + L".old").c_str(), MOVEFILE_REPLACE_EXISTING);
     logFile = _wfopen(lp.c_str(), L"ab");
 
-    logLine(0, "program start 1.3");
+    logLine(0, "program start 2.0");
     CardReport rep;
     rep.log = logLine;
     card = findAdtCard(dir.c_str(), prm.cardNo, rep);
@@ -1290,26 +1285,21 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE, LPSTR, int show) {
     if (simulated) startNote += (startNote.empty() ? L"" : L"\n\n") + cardInfo + L"\n\n" + cardDetails + L"\nThe program now runs as a SIMULATION. Nothing will move.";
     ctl = new Controller(*card, realClock, prm, logLine, 0);
 
-    LOGFONTW lf = {};
-    lf.lfHeight = -12; lf.lfCharSet = DEFAULT_CHARSET;
-    wcscpy(lf.lfFaceName, L"Tahoma");
-    font = CreateFontIndirectW(&lf);
-    lf.lfWeight = FW_BOLD;
-    bold = CreateFontIndirectW(&lf);
-    lf.lfHeight = -18;
-    big = CreateFontIndirectW(&lf);
+    HICON icon = LoadIconW(inst, MAKEINTRESOURCEW(1));
+    ui::init(inst, icon);
+    buildMenus();
 
     WNDCLASSW c = {};
     c.lpfnWndProc = wndProc; c.hInstance = inst; c.lpszClassName = L"DbxMain";
-    c.hCursor = LoadCursor(0, IDC_ARROW); c.hIcon = LoadIcon(0, IDI_APPLICATION);
+    c.hCursor = LoadCursor(0, IDC_ARROW); c.hIcon = icon;
     RegisterClassW(&c);
     c.lpfnWndProc = viewProc; c.lpszClassName = L"DbxView"; c.hCursor = LoadCursor(0, IDC_CROSS); c.style = CS_HREDRAW | CS_VREDRAW;
     RegisterClassW(&c);
     RECT work;
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
     wnd = CreateWindowW(L"DbxMain", TITLE, WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, work.left, work.top,
-                        std::min(1180L, work.right - work.left), std::min(760L, work.bottom - work.top), 0, buildMenu(), inst, 0);
-    buildPanel();
+                        std::min(1280L, work.right - work.left), std::min(860L, work.bottom - work.top), 0, 0, inst, 0);
+    buildWindow();
     view = CreateWindowW(L"DbxView", L"", WS_CHILD | WS_VISIBLE, 0, 0, 10, 10, wnd, 0, inst, 0);
     layout();
     DragAcceptFiles(wnd, TRUE);
@@ -1318,15 +1308,16 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE, LPSTR, int show) {
     Filter allow = (Filter)(void*)GetProcAddress(GetModuleHandleW(L"user32.dll"), "ChangeWindowMessageFilter");
     if (allow) { allow(WM_DROPFILES, 1); allow(WM_COPYDATA, 1); allow(0x0049, 1); }
     ShowWindow(wnd, show);
+    ui::onEscape = escape;
     ctl->enableButtons(true);
     ctl->start();
     SetTimer(wnd, 1, 80, 0);
 
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-    if (!startNote.empty()) info(startNote);
+    if (!startNote.empty()) info(startNote, simulated ? MB_ICONWARNING : MB_ICONINFORMATION);
     if (simulated && rep.needSetup && !rep.setup.empty() &&
-        ask(L"Start the ADTECH driver setup now?\n\n" + rep.setup + L"\n\nThis program closes. Click through the setup, restart the PC, then start this program again.")) {
+        ask(L"Start the ADTECH driver setup now?\n\n" + rep.setup + L"\n\nThis program closes. Click through the setup, restart the PC, then start this program again.", L"Start setup", L"Not now")) {
         ShellExecuteW(wnd, L"open", rep.setup.c_str(), 0, 0, SW_SHOW);
         PostMessageW(wnd, WM_CLOSE, 0, 0);
     }

@@ -4,9 +4,10 @@ Control program in English for the **Dobosen DBX-A130 / A130X** aluminium channe
 (serial 3B6D6BA8, 2019) with the **ADTECH ADT-8940A1** motion card. It replaces the Chinese program
 `弯字系统ADT_V237.exe` and uses the same PC, card, wiring and calibration.
 
-> **Not yet tried on the real machine.** It was tested against a simulated machine and against the last
-> job of the original program. The licence USB stick of the original program ("no jms" error) is not needed.
-> Do the first run below step by step, with a hand at the red emergency stop.
+![Screenshot](docs/screenshot.png)
+
+> In use on the machine since version 1.3. After a new installation do the first run below step by step, with a
+> hand at the red emergency stop. The licence USB stick of the original program ("no jms" error) is not needed.
 
 ## Install (Windows 7 or XP)
 
@@ -18,8 +19,8 @@ Control program in English for the **Dobosen DBX-A130 / A130X** aluminium channe
    `B015-ADT-8940A1...\ADT8940A1_setup(English for XP and WIN7).exe` as administrator). Click through it, accept the
    driver warning, **restart the PC**, and start `DobosenControl.exe` again.
 
-At the bottom left it must say `Machine: ADT-8940A1 card ...`. If it says `SIMULATION`, nothing will move, and the
-message at the start says why. *Help > About* and `DobosenControl.log` show the details.
+At the top right it must say *Machine connected*. If it says *Simulation*, nothing will move, and the message at the
+start says why. *More > About* and `DobosenControl.log` show the details.
 
 The calibration is imported by itself. The original files are never changed.
 
@@ -32,8 +33,8 @@ fits (`dll...\Win7\8940A1.dll`), so the files can stay where they are. The match
 
 ## Strip and cut settings
 
-Press **Settings...** at the top right. Every kind of strip has its own settings; choose the strip in the list next
-to the button. *New strip...* copies the present one, so make one for each material you use, for example
+Press **Settings** in the dark bar at the top. Every kind of strip has its own settings; choose the strip in the list
+next to the button. *New strip...* copies the present one, so make one for each material you use, for example
 "Flat 0.8 x 80". *Flat strip* and *Folded edge strip* come from the original program (groups 1 and 2).
 
 | Setting | What it does |
@@ -56,7 +57,7 @@ to the button. *New strip...* copies the present one, so make one for each mater
 **Cut depth has no motor on this machine.** How deep the cutter goes into the metal is set by hand on the cutter.
 Set it for every thickness: cut a *Test slot*, fold it, adjust. A thin skin must remain that folds without breaking.
 
-*Settings > All machine settings (experts)* has the rest: motor scales, speeds, backlash, distance to the bender.
+*More > All machine settings (experts)* has the rest: motor scales, speeds, backlash, distance to the bender.
 
 With a folded edge, make one letter with a hole (P, O) and look which way the edge points. If it is wrong on the
 hole, change *Holes run*. The corners of the hole are then slotted from the back (step 9 below).
@@ -65,7 +66,7 @@ hole, change *Holes run*. The corners of the hole are then slotted from the back
 
 Stop at the first step that behaves differently, and note what happened. `DobosenControl.log` records every step.
 
-Choose *Flat strip* first and enter its thickness and width under *Settings...*.
+Choose *Flat strip* first and enter its thickness and width under *Settings*.
 
 1. **No strip, air on, cover closed.** Look at the lamps: pressing the machine's feed button lights *Button*.
 2. **Home machine.** Order: cutter up, clamp opens, swing, bender. Each must find its switch and stop.
@@ -73,14 +74,14 @@ Choose *Flat strip* first and enter its thickness and width under *Settings...*.
 3. **Clamp** button: the clamp closes and the *Clamped* lamp turns green. Release it again.
 4. **Move bender** to 20, then -20, then 0. Check that both directions look right.
 5. **Put a strip in**, feed 500 mm and measure. The *Encoder* value should agree. If the length is wrong:
-   *Settings > Calibrate feed*.
+   *Tests > Calibrate feed length*.
 6. **Test slot.** Fold it. If it does not fold cleanly or breaks, adjust the cutter depth by hand and repeat.
-7. **Test > Test arc, left bend**, radius 50. Measure the arc on a drawn circle, then *Test > Enter test arc result*:
+7. **Tests > Test arc, left bend**, radius 50. Measure the arc on a drawn circle, then *Tests > Enter test arc result*:
    the program corrects the bend strength. Make another arc to check. Then the same with *right bend*.
 8. **A square of 100 x 100 mm**, then a letter with curves.
 9. **Inside corners** (purple dots) turn the cutter head by 180 degrees to cut from the back. The original
    program does this with your settings, but your last job did not contain one. Try
-   *Test > Turn cutter to the back* without a strip first. If the head cannot turn, set
+   *Tests > Turn cutter to the back* without a strip first. If the head cannot turn, set
    *Inside corners* to *from the front*.
 
 ## Daily use
@@ -89,7 +90,10 @@ Choose *Flat strip* first and enter its thickness and width under *Settings...*.
 2. Choose the kind of strip. Open a DXF or PLT (1 unit = 1 mm, otherwise set *Scale*).
 3. Click the contours to make. The numbers show the order. Right-click sets the start point.
 4. Feed the strip until it reaches past the cutter, then *START*.
-5. *Pause* waits after the current step. *STOP* or *Esc* stops at once.
+5. *Pause* waits after the current step. *STOP* or *Esc* stops at once, also while a message is open.
+
+The green button is the next step: first *Home machine*, then *START*. While a job runs everything else is locked. The
+part already cut turns green in the drawing, and the bar below the strip shows the progress.
 
 After a job the strip ends at the bender. *Retract strip* pulls it back 303 mm to the cutter.
 

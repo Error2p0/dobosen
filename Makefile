@@ -23,14 +23,14 @@ build/%.o: %.cpp $(HDRS)
 build/test_all: $(TESTOBJ)
 	g++ $(TESTFLAGS) $(TESTOBJ) -lpthread -o $@
 
-build/app.res: src/gui/app.rc src/gui/app.manifest
+build/app.res: src/gui/app.rc src/gui/app.manifest src/gui/app.ico
 	mkdir -p build
 	i686-w64-mingw32-windres src/gui/app.rc -O coff -o $@
 
-dist/DobosenControl.exe: src/gui/main.cpp src/machine/adtcard.cpp src/machine/xpcompat.cpp $(CORE) $(MACH) $(HDRS) build/app.res
+dist/DobosenControl.exe: src/gui/main.cpp src/gui/ui.cpp src/machine/adtcard.cpp src/machine/xpcompat.cpp $(CORE) $(MACH) $(HDRS) build/app.res
 	mkdir -p dist
-	$(WINCXX) $(WINFLAGS) src/gui/main.cpp src/machine/adtcard.cpp src/machine/xpcompat.cpp $(CORE) $(MACH) build/app.res \
-	  -lcomctl32 -lcomdlg32 -lgdi32 -luser32 -lshell32 -lwinmm -ladvapi32 -o $@
+	$(WINCXX) $(WINFLAGS) src/gui/main.cpp src/gui/ui.cpp src/machine/adtcard.cpp src/machine/xpcompat.cpp $(CORE) $(MACH) build/app.res \
+	  -lcomctl32 -lcomdlg32 -lgdi32 -luser32 -lshell32 -lwinmm -ladvapi32 -lgdiplus -o $@
 
 .PHONY: all test
 
