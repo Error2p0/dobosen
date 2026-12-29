@@ -73,7 +73,7 @@ static RealClock realClock;
 static Card* card;
 static Controller* ctl;
 static bool simulated;
-static W dir, cardInfo, fileName;
+static W dir, cardInfo, cardDetails, fileName;
 static FILE* logFile;
 static Drawing base, drawing;          // as loaded, and scaled
 static std::vector<int> chosen;        // selected contours in working order
@@ -100,13 +100,19 @@ static bool post(const Command& c) {
     return false;
 }
 
-static std::string windowsVersion() {
-    OSVERSIONINFOW o = {};
-    o.dwOSVersionInfoSize = sizeof o;
-    GetVersionExW(&o);
-    char b[60];
-    sprintf(b, "%lu.%lu", o.dwMajorVersion, o.dwMinorVersion);
-    return b;
+// Last resort: if this program crashes, stop the motors and leave a trace in the log.
+static LONG WINAPI crashed(EXCEPTION_POINTERS* e) {
+    static LONG once = 0;
+    if (InterlockedExchange(&once, 1)) return EXCEPTION_CONTINUE_SEARCH;
+    if (!simulated && card) {
+        card->write_bit(OUT_SPINDLE, 0);
+        card->reset_fifo();
+        for (int a = 1; a <= 4; a++) card->sudden_stop(a);
+    }
+    char b[100];
+    sprintf(b, "PROGRAM CRASH: exception %08lx at %p", (unsigned long)e->ExceptionRecord->ExceptionCode, e->ExceptionRecord->ExceptionAddress);
+    logLine(0, b);
+    return EXCEPTION_CONTINUE_SEARCH;
 }
 
 static void replan() {
@@ -839,7 +845,7 @@ static void command(int id) {
                 post(Command(CMD_AXIS_TO, AX_SWING, 180));
             break;
         case ID_HELPTEXT: info(HELP); break;
-        case ID_ABOUT: info(L"Dobosen Control 1.1\nfor the DBX-A130 / A130X with ADTECH ADT-8940A1 card\n\n" + cardInfo); break;
+        case ID_ABOUT: info(L"Dobosen Control 1.2\nfor the DBX-A130 / A130X with ADTECH ADT-8940A1 card\n\n" + cardInfo + L"\n\n" + cardDetails); break;
         case ID_ALL: if (editable()) { chosen.clear(); for (size_t i = 0; i < drawing.contours.size(); i++) chosen.push_back((int)i); replan(); } break;
         case ID_NONE: if (editable()) { chosen.clear(); replan(); } break;
         case ID_REVERSE: if (editable()) { for (size_t i = 0; i < chosen.size(); i++) doReverse(base.contours[chosen[i]], 0); rescale(); replan(); } break;
@@ -1047,14 +1053,17 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE, LPSTR, int show) {
     if (GetFileAttributesExW(lp.c_str(), GetFileExInfoStandard, &fa) && fa.nFileSizeLow > 5000000) MoveFileExW(lp.c_str(), (lp + L".old").c_str(), MOVEFILE_REPLACE_EXISTING);
     logFile = _wfopen(lp.c_str(), L"ab");
 
-    std::string ci;
-    if (GetFileAttributesW((dir + L"8940A1.dll").c_str()) != INVALID_FILE_ATTRIBUTES) card = openAdtCard((dir + L"8940A1.dll").c_str(), prm.cardNo, ci);
-    else card = openAdtCard(L"8940A1.dll", prm.cardNo, ci);
-    cardInfo = wide(ci);
+    logLine(0, "program start 1.2");
+    CardReport rep;
+    rep.log = logLine;
+    card = findAdtCard(dir.c_str(), prm.cardNo, rep);
+    for (size_t i = 0; i < rep.lines.size(); i++) { logLine(0, "  " + rep.lines[i]); cardDetails += wide(rep.lines[i]) + L"\n"; }
+    logLine(0, rep.info);
+    cardInfo = wide(rep.info);
     simulated = !card;
+    SetUnhandledExceptionFilter(crashed);
     if (simulated) card = new SimCard(realClock, prm);
-    logLine(0, "program start 1.1, Windows " + windowsVersion() + ", " + ci + (simulated ? " - simulation" : ""));
-    if (simulated) startNote += (startNote.empty() ? L"" : L"\n\n") + cardInfo + L"\n\nThe program now runs as a SIMULATION. Nothing will move.";
+    if (simulated) startNote += (startNote.empty() ? L"" : L"\n\n") + cardInfo + L"\n\n" + cardDetails + L"\nThe program now runs as a SIMULATION. Nothing will move.";
     ctl = new Controller(*card, realClock, prm, logLine, 0);
 
     LOGFONTW lf = {};
@@ -1080,6 +1089,10 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE, LPSTR, int show) {
     view = CreateWindowW(L"DbxView", L"", WS_CHILD | WS_VISIBLE, 0, 0, 10, 10, wnd, 0, inst, 0);
     layout();
     DragAcceptFiles(wnd, TRUE);
+    // Running as administrator, Windows 7 blocks files dropped from the desktop unless allowed.
+    typedef BOOL(WINAPI * Filter)(UINT, DWORD);
+    Filter allow = (Filter)(void*)GetProcAddress(GetModuleHandleW(L"user32.dll"), "ChangeWindowMessageFilter");
+    if (allow) { allow(WM_DROPFILES, 1); allow(WM_COPYDATA, 1); allow(0x0049, 1); }
     ShowWindow(wnd, show);
     ctl->enableButtons(true);
     ctl->start();
@@ -1088,6 +1101,11 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE, LPSTR, int show) {
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (!startNote.empty()) info(startNote);
+    if (simulated && rep.needSetup && !rep.setup.empty() &&
+        ask(L"Start the ADTECH driver setup now?\n\n" + rep.setup + L"\n\nThis program closes. Click through the setup, restart the PC, then start this program again.")) {
+        ShellExecuteW(wnd, L"open", rep.setup.c_str(), 0, 0, SW_SHOW);
+        PostMessageW(wnd, WM_CLOSE, 0, 0);
+    }
     if (argc > 1) loadDrawing(argv[1]);
 
     MSG m;

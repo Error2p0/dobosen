@@ -2,6 +2,7 @@
 // Meaning of arguments and return values as in ADTECH's adt8940a1.h.
 #pragma once
 #include <string>
+#include <vector>
 
 enum Axis { AX_FEED = 1, AX_BEND = 2, AX_LIFT = 3, AX_SWING = 4 };
 
@@ -38,5 +39,15 @@ struct Card {
     virtual int read_fifo_empty() = 0;
 };
 
-// Loads 8940A1.dll and initialises the card. On failure returns 0 and explains why.
-Card* openAdtCard(const wchar_t* dllPath, int cardNo, std::string& info);
+// Finds the 8940A1.dll that fits this Windows version (in the folder, its subfolders or the
+// system folder), loads it and initialises the card. Returns 0 when there is no usable card.
+struct CardReport {
+    void (*log)(void* ctx, const std::string& line);
+    void* ctx;
+    std::string info;                  // card description, or what to do about the problem
+    std::vector<std::string> lines;    // details for the log
+    std::wstring setup;                // ADTECH's driver setup, if found
+    bool needSetup;
+    CardReport() : log(0), ctx(0), needSetup(false) {}
+};
+Card* findAdtCard(const wchar_t* folder, int cardNo, CardReport& r);

@@ -8,20 +8,27 @@ Control program in English for the **Dobosen DBX-A130 / A130X** aluminium channe
 > job of the original program. The licence USB stick of the original program ("no jms" error) is not needed.
 > Do the first run below step by step, with a hand at the red emergency stop.
 
-## Install
+## Install (Windows 7 or XP)
 
-1. Make a copy of the original program's folder (`L-3B6D6BA8-Z`) as a backup.
-2. Copy `dist/DobosenControl.exe` into the original folder, next to `8940A1.dll` and `SysPara`.
+1. Copy the **whole** original folder (`L-3B6D6BA8-Z`, with all subfolders) from the USB stick to the PC.
+2. Copy `DobosenControl.exe` into that folder, next to `SysPara`.
 3. Close the original program. Never run both at the same time.
-4. Start `DobosenControl.exe`. It imports your calibration by itself and never changes the original files.
+4. Start `DobosenControl.exe` and allow it to run as administrator. The card's driver needs that.
+5. If the program says that the card driver is not installed, let it start the ADTECH setup (or run
+   `B015-ADT-8940A1...\ADT8940A1_setup(English for XP and WIN7).exe` as administrator). Click through it, accept the
+   driver warning, **restart the PC**, and start `DobosenControl.exe` again.
 
-At the bottom left it must say `Machine: ADT-8940A1 card ...`. If it says `SIMULATION`, the card was not
-found and nothing will move. The program says why when it starts; "driver is not installed" means the ADTECH
-driver from the USB stick (`B015-ADT-8940A1...`, the English setup) has to be installed again. Runs on Windows XP and later. Nothing has to be installed, but the card's
-driver has to be there (it is, if the original program ever ran on this PC).
+At the bottom left it must say `Machine: ADT-8940A1 card ...`. If it says `SIMULATION`, nothing will move, and the
+message at the start says why. *Help > About* and `DobosenControl.log` show the details.
 
-On Windows XP keep the `8940A1.dll` that is already in the folder (the same as `dll文件\XP\驱动3.0`). Only if
-the card is not found although the driver is installed, try the one from `XP\驱动6.0`.
+The calibration is imported by itself. The original files are never changed.
+
+### Why the card needs the right files
+
+ADTECH has three versions of `8940A1.dll`, each with its own driver `adtcard.sys`: for XP, for Windows 7 32 bit and
+for Windows 7 64 bit. The `8940A1.dll` next to the original program is the one for XP; on Windows 7 it crashes any
+program with exception c0000096. This program looks through the folder and its subfolders and takes the one that
+fits (`dll...\Win7\8940A1.dll`), so the files can stay where they are. The matching driver comes from the setup.
 
 ## Flat strip and folded edge strip
 
