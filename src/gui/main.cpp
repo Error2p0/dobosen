@@ -74,7 +74,8 @@ enum {
     ID_BUTTONS, ID_TESTARC, ID_TESTARCR, ID_ARCRESULT, ID_SWING0, ID_SWING180, ID_HELPTEXT, ID_ABOUT,
     ID_SCALE = 200, ID_OFFSET, ID_GAP, ID_COPIES, ID_ALL, ID_NONE, ID_REVERSE, ID_NEXTSTART,
     ID_START, ID_PAUSE, ID_STOP, ID_HOME, ID_JOGF, ID_JOGB, ID_DIST, ID_FEEDBY, ID_RETRACT, ID_CLAMP,
-    ID_SPINDLE, ID_ANGLE, ID_BEND, ID_TESTSLOT, ID_STRIP, ID_STRIPSET, ID_TESTS, ID_MORE
+    ID_SPINDLE, ID_ANGLE, ID_BEND, ID_TESTSLOT, ID_STRIP, ID_STRIPSET, ID_TESTS, ID_MORE,
+    ID_STARTCORNER = 300, ID_STARTHERE, ID_TURN, ID_FIRST, ID_TOGGLE
 };
 static const wchar_t* TITLE = L"Dobosen Control";
 static HINSTANCE inst;
@@ -89,6 +90,7 @@ static W dir, cardInfo, cardDetails, fileName;
 static FILE* logFile;
 static Drawing base, drawing;          // as loaded, and scaled
 static std::vector<int> chosen;        // selected contours in working order
+static int current = -1;              // the contour the piece buttons act on; -1 = all selected
 static Job job;
 static std::vector<ControlPath> jobPaths;
 static int copies = 1;
@@ -575,6 +577,8 @@ static void paintStrip(HDC d, const RECT& r, double feed) {
         ui::round(d, q, 2, k ? ui::GREEN : ui::INK, k ? ui::GREEN : ui::INK);
     }
 }
+static void paintHandles(HDC d, const RECT& r);
+static POINT arrowEnd(const Contour& c, double len);
 static void paintView(HDC d, const RECT& r) {
     using namespace Gdiplus;
     FillRect(d, &r, (HBRUSH)GetStockObject(WHITE_BRUSH));
@@ -608,7 +612,7 @@ static void paintView(HDC d, const RECT& r) {
                 bool sel = std::find(chosen.begin(), chosen.end(), (int)i) != chosen.end();
                 if (sel != (pass == 1)) continue;
                 screen(drawing.contours[i].pts, drawing.contours[i].closed, p);
-                stroke(g, p, sel ? 2.4f : 1.3f, sel ? ui::BLUE : RGB(150, 163, 160));
+                stroke(g, p, sel ? ((int)i == current && !jobRunning && chosen.size() > 1 ? 3.6f : 2.4f) : 1.3f, sel ? ui::BLUE : RGB(150, 163, 160));
             }
         for (size_t k = 0; k < jobPaths.size() && k < job.pieceStart.size() && feed >= 0; k++) {   // already past the cutter
             if (feed <= job.pieceStart[k]) continue;
@@ -630,15 +634,14 @@ static void paintView(HDC d, const RECT& r) {
             ui::circle(d, q.x, q.y, 4.5, turnDeg(c.pts[i - 1].p, c.pts[i].p, c.pts[i + 1].p) < 0 ? C_BACK : C_FRONT);
         }
         // Start point with the working order, and the direction.
-        POINT a = toView(c.pts[0].p), b = toView(c.pts[1].p);
-        double dx = b.x - a.x, dy = b.y - a.y, l = std::sqrt(dx * dx + dy * dy);
-        if (l < 1) { dx = 1; dy = 0; l = 1; }
-        dx /= l; dy /= l;
+        const Contour& whole = drawing.contours[chosen[k]];
+        POINT a = toView(whole.pts[0]), e = arrowEnd(whole, 100);
+        double dx = (e.x - a.x) / 100., dy = (e.y - a.y) / 100.;
         {
             Graphics g(d);
             g.SetSmoothingMode(SmoothingModeAntiAlias);
-            PointF t[3] = {PointF((float)(a.x + dx * 34), (float)(a.y + dy * 34)), PointF((float)(a.x + dx * 22 - dy * 7), (float)(a.y + dy * 22 + dx * 7)),
-                           PointF((float)(a.x + dx * 22 + dy * 7), (float)(a.y + dy * 22 - dx * 7))};
+            PointF t[3] = {PointF((float)(a.x + dx * 36), (float)(a.y + dy * 36)), PointF((float)(a.x + dx * 20 - dy * 9), (float)(a.y + dy * 20 + dx * 9)),
+                           PointF((float)(a.x + dx * 20 + dy * 9), (float)(a.y + dy * 20 - dx * 9))};
             SolidBrush f(shade(ui::GREEN));
             g.FillPolygon(&f, t, 3);
         }
@@ -654,10 +657,12 @@ static void paintView(HDC d, const RECT& r) {
         ui::round(d, q, 16, ui::INK, ui::INK);
         ui::text(d, t, q, ui::strong, RGB(255, 255, 255), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     }
+    else if (!jobRunning) paintHandles(d, r);
     paintStrip(d, r, feed);
 }
 
-static int hitContour(int mx, int my, size_t* vertex) {
+// The contour under the mouse, and where on it: after point edge, at fraction part.
+static int hitContour(int mx, int my, size_t* edge = 0, double* part = 0) {
     double best = 12;
     int hit = -1;
     for (size_t i = 0; i < drawing.contours.size(); i++) {
@@ -668,7 +673,7 @@ static int hitContour(int mx, int my, size_t* vertex) {
             double ux = b.x - a.x, uy = b.y - a.y, q = ux * ux + uy * uy;
             double t = q > 0 ? std::max(0., std::min(1., ((mx - a.x) * ux + (my - a.y) * uy) / q)) : 0;
             double e = std::sqrt(std::pow(a.x + ux * t - mx, 2) + std::pow(a.y + uy * t - my, 2));
-            if (e < best) { best = e; hit = (int)i; if (vertex) *vertex = t < .5 ? k : (k + 1) % n; }
+            if (e < best) { best = e; hit = (int)i; if (edge) *edge = k; if (part) *part = t; }
         }
     }
     return hit;
@@ -683,13 +688,118 @@ static bool editable() {
     MessageBeep(MB_ICONWARNING);
     return false;
 }
-// Changes of start and direction go into the unscaled drawing, so that they survive rescaling.
-static void changeContour(int i, void (*f)(Contour&, size_t), size_t arg) { f(base.contours[i], arg); rescale(); replan(); }
-static void doReverse(Contour& c, size_t) { reverseContour(c); }
-static void doStart(Contour& c, size_t i) { setStart(c, i); }
 static bool isCorner(const Contour& c, size_t i) {
     size_t n = c.pts.size();
-    return std::fabs(turnDeg(c.pts[(i + n - 1) % n], c.pts[i], c.pts[(i + 1) % n])) >= prm[SLOT_ANG];
+    return c.closed && std::fabs(turnDeg(c.pts[(i + n - 1) % n], c.pts[i], c.pts[(i + 1) % n])) >= prm[SLOT_ANG];
+}
+
+// Start and direction are changed in the unscaled drawing, so that they survive rescaling.
+static void turnRound(int i) { reverseContour(base.contours[i]); rescale(); replan(); }
+static void startAt(int i, size_t point) { setStart(base.contours[i], point); rescale(); replan(); }
+static void choose(int i) { if (std::find(chosen.begin(), chosen.end(), i) == chosen.end()) chosen.push_back(i); }
+
+// Handles of the selected pieces: the green number turns the direction round, a corner becomes the start.
+struct Handle {
+    enum Kind { NONE, NUMBER, CORNER } kind;
+    int contour;
+    size_t point;
+    Handle() : kind(NONE), contour(-1), point(0) {}
+};
+static Handle hover;
+static POINT arrowEnd(const Contour& c, double len) {   // along the first pixels of the contour
+    POINT a = toView(c.pts[0]);
+    for (size_t k = 1; k < c.pts.size(); k++) {
+        POINT b = toView(c.pts[k]);
+        double dx = b.x - a.x, dy = b.y - a.y, l = std::sqrt(dx * dx + dy * dy);
+        if (l >= 12 || k + 1 == c.pts.size()) {
+            if (l < 1) { dx = 1; dy = 0; l = 1; }
+            POINT e = {(LONG)std::lround(a.x + dx / l * len), (LONG)std::lround(a.y + dy / l * len)};
+            return e;
+        }
+    }
+    return a;
+}
+static Handle handleAt(int mx, int my) {
+    Handle h;
+    double best = 15;
+    for (size_t k = 0; k < chosen.size(); k++) {
+        const Contour& c = drawing.contours[chosen[k]];
+        POINT a = toView(c.pts[0]), b = arrowEnd(c, 28);
+        double e = std::min(std::sqrt(std::pow(a.x - mx, 2.) + std::pow(a.y - my, 2.)), std::sqrt(std::pow(b.x - mx, 2.) + std::pow(b.y - my, 2.)) + 4);
+        if (e < best) { best = e; h.kind = Handle::NUMBER; h.contour = chosen[k]; h.point = 0; }
+    }
+    if (h.kind != Handle::NONE) return h;
+    best = 11;
+    for (size_t k = 0; k < chosen.size(); k++) {
+        const Contour& c = drawing.contours[chosen[k]];
+        for (size_t i = 1; i < c.pts.size(); i++) {
+            POINT q = toView(c.pts[i]);
+            double e = std::sqrt(std::pow(q.x - mx, 2.) + std::pow(q.y - my, 2.));
+            if (e < best && isCorner(c, i)) { best = e; h.kind = Handle::CORNER; h.contour = chosen[k]; h.point = i; }
+        }
+    }
+    return h;
+}
+static void contourMenu(int mx, int my) {
+    size_t edge = 0;
+    double part = 0;
+    int i = hitContour(mx, my, &edge, &part);
+    if (i < 0 || !editable()) return;
+    const Contour& c = drawing.contours[i];
+    const bool sel = std::find(chosen.begin(), chosen.end(), i) != chosen.end();
+    size_t corner = 0;
+    double best = 1e9;
+    for (size_t k = 0; k < c.pts.size(); k++) {
+        POINT q = toView(c.pts[k]);
+        double e = std::sqrt(std::pow(q.x - mx, 2.) + std::pow(q.y - my, 2.));
+        if (e < best && isCorner(c, k)) { best = e; corner = k; }
+    }
+    HMENU m = CreatePopupMenu();
+    if (c.closed) {
+        AppendMenuW(m, MF_STRING | (best < 1e9 ? 0 : MF_GRAYED), ID_STARTCORNER, L"Start at the nearest corner");
+        AppendMenuW(m, MF_STRING, ID_STARTHERE, L"Start exactly here");
+    }
+    AppendMenuW(m, MF_STRING, ID_TURN, L"Turn the direction round");
+    AppendMenuW(m, MF_SEPARATOR, 0, 0);
+    if (chosen.size() > 1 || !sel) AppendMenuW(m, MF_STRING, ID_FIRST, L"Make this piece first");
+    AppendMenuW(m, MF_STRING, ID_TOGGLE, sel ? L"Do not make this piece" : L"Make this piece");
+    POINT p = {mx, my};
+    ClientToScreen(view, &p);
+    int cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN, p.x, p.y, 0, wnd, 0);
+    DestroyMenu(m);
+    if (!cmd || !editable()) return;
+    current = i;
+    if (cmd == ID_TOGGLE && sel) {
+        chosen.erase(std::find(chosen.begin(), chosen.end(), i));
+        current = -1;
+    } else if (cmd == ID_FIRST) {
+        chosen.erase(std::remove(chosen.begin(), chosen.end(), i), chosen.end());
+        chosen.insert(chosen.begin(), i);
+    } else choose(i);
+    if (cmd == ID_STARTCORNER) startAt(i, corner);
+    else if (cmd == ID_STARTHERE) startAt(i, splitEdge(base.contours[i], edge, part));
+    else if (cmd == ID_TURN) turnRound(i);
+    else replan();
+}
+
+// The handle under the mouse with its explanation, and a hint in the corner.
+static void paintHandles(HDC d, const RECT& r) {
+    RECT h = {16, 10, r.right - 16, 30};
+    ui::text(d, L"Click a corner to start there.  Click a green number to turn the direction round.  Right-click a line for more.", h, ui::small_, ui::MUTED,
+             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+    if (hover.kind == Handle::NONE || hover.contour < 0 || hover.contour >= (int)drawing.contours.size()) return;
+    const Contour& c = drawing.contours[hover.contour];
+    if (hover.point >= c.pts.size()) return;
+    POINT p = toView(c.pts[hover.point]);
+    const bool number = hover.kind == Handle::NUMBER;
+    if (!number) { ui::circle(d, p.x, p.y, 11, ui::GREEN); ui::circle(d, p.x, p.y, 8, RGB(255, 255, 255)); ui::circle(d, p.x, p.y, 4.5, ui::GREEN); }
+    const W t = number ? L"Turn the direction round" : L"Start here";
+    int w = ui::width(d, t, ui::strong) + 24, x = p.x + 20, y = p.y - 42;
+    if (x + w > r.right - 8) x = p.x - 20 - w;
+    if (y < 34) y = p.y + 18;
+    RECT q = {x, y, x + w, y + 28};
+    ui::round(d, q, 6, ui::INK, ui::INK);
+    ui::text(d, t, q, ui::strong, RGB(255, 255, 255), DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 }
 
 static LRESULT CALLBACK viewProc(HWND h, UINT m, WPARAM w, LPARAM l) {
@@ -713,29 +823,34 @@ static LRESULT CALLBACK viewProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         }
         case WM_LBUTTONDOWN: {
             SetFocus(h);
-            int i = hitContour(GET_X_LPARAM(l), GET_Y_LPARAM(l), 0);
+            Handle q = jobRunning ? Handle() : handleAt(GET_X_LPARAM(l), GET_Y_LPARAM(l));
+            if (q.kind != Handle::NONE) {
+                if (!editable()) return 0;
+                current = q.contour;
+                hover.kind = Handle::NONE;
+                if (q.kind == Handle::NUMBER) turnRound(q.contour); else startAt(q.contour, q.point);
+                return 0;
+            }
+            int i = hitContour(GET_X_LPARAM(l), GET_Y_LPARAM(l));
             if (i < 0 || !editable()) return 0;
             std::vector<int>::iterator it = std::find(chosen.begin(), chosen.end(), i);
-            if (it == chosen.end()) chosen.push_back(i); else chosen.erase(it);
+            if (it == chosen.end()) { chosen.push_back(i); current = i; }
+            else { chosen.erase(it); current = -1; }
             replan();
             return 0;
         }
-        case WM_RBUTTONDOWN: {
-            size_t v = 0;
-            int i = hitContour(GET_X_LPARAM(l), GET_Y_LPARAM(l), &v);
-            if (i < 0 || !drawing.contours[i].closed || !editable()) return 0;
-            const Contour& c = drawing.contours[i];   // prefer a corner close to the click
-            POINT a = toView(c.pts[v]);
-            double best = 25;
-            size_t n = v;
-            for (size_t k = 0; k < c.pts.size(); k++) {
-                POINT q = toView(c.pts[k]);
-                double e = std::sqrt(std::pow(q.x - a.x, 2.) + std::pow(q.y - a.y, 2.));
-                if (e < best && isCorner(c, k)) { best = e; n = k; }
-            }
-            changeContour(i, doStart, n);
-            return 0;
+        case WM_RBUTTONUP: contourMenu(GET_X_LPARAM(l), GET_Y_LPARAM(l)); return 0;
+        case WM_MOUSEMOVE: {
+            Handle q = jobRunning ? Handle() : handleAt(GET_X_LPARAM(l), GET_Y_LPARAM(l));
+            if (q.kind != hover.kind || q.contour != hover.contour || q.point != hover.point) { hover = q; InvalidateRect(h, 0, FALSE); }
+            TRACKMOUSEEVENT t = {sizeof t, TME_LEAVE, h, 0};
+            TrackMouseEvent(&t);
+            break;
         }
+        case WM_MOUSELEAVE: if (hover.kind != Handle::NONE) { hover = Handle(); InvalidateRect(h, 0, FALSE); } return 0;
+        case WM_SETCURSOR:
+            if (LOWORD(l) == HTCLIENT && hover.kind != Handle::NONE) { SetCursor(LoadCursor(0, IDC_HAND)); return TRUE; }
+            break;
         case WM_DROPFILES: return SendMessageW(wnd, m, w, l);
     }
     return DefWindowProcW(h, m, w, l);
@@ -913,6 +1028,7 @@ static void loadDrawing(const W& path) {
     base = d;
     rescale();
     chosen.clear();
+    current = -1;
     for (size_t i = 0; i < drawing.contours.size() && drawing.contours.size() == 1; i++) chosen.push_back((int)i);
     fileName = path.substr(path.find_last_of(L'\\') + 1);
     SetWindowTextW(wnd, (fileName + L" - " + TITLE).c_str());
@@ -978,6 +1094,7 @@ static void testArc(bool left) {
     scaleNow = 1;
     rescale();
     chosen.assign(1, 0);
+    current = -1;
     arcRadius = r * side;
     SetWindowTextW(wnd, (fmt(L"Test arc R%.4g - ", r) + TITLE).c_str());
     replan();
@@ -1001,7 +1118,8 @@ static const wchar_t* HELP =
     L"1.  Home machine - after switching on, after a stop and after a fault.\n"
     L"2.  Open drawing (DXF or PLT, 1 unit = 1 mm; otherwise set Scale).\n"
     L"3.  Click the contours to make; the numbers show the order.\n"
-    L"     Right-click sets the start point of a contour.\n"
+    L"     Click a corner to start there, click the green number to turn the direction round.\n     Right-click a line for more."
+    L" Reverse and Next corner act on the piece you clicked last.\n"
     L"4.  Put the strip in and feed it until it reaches past the cutter.\n"
     L"5.  START.  Pause waits after the current step.  Esc or STOP stops at once.\n\n"
     L"After a job the strip ends at the bender. \"Retract strip\" pulls it back to the cutter.\n\n"
@@ -1048,13 +1166,14 @@ static void command(int id) {
                 post(Command(CMD_AXIS_TO, AX_SWING, 180));
             break;
         case ID_HELPTEXT: info(HELP); break;
-        case ID_ABOUT: info(L"Dobosen Control 2.0\nfor the DBX-A130 / A130X with ADTECH ADT-8940A1 card\n\n" + cardInfo + L"\n\n" + cardDetails); break;
-        case ID_ALL: if (editable()) { chosen.clear(); for (size_t i = 0; i < drawing.contours.size(); i++) chosen.push_back((int)i); replan(); } break;
-        case ID_NONE: if (editable()) { chosen.clear(); replan(); } break;
-        case ID_REVERSE: if (editable()) { for (size_t i = 0; i < chosen.size(); i++) doReverse(base.contours[chosen[i]], 0); rescale(); replan(); } break;
+        case ID_ABOUT: info(L"Dobosen Control 2.1\nfor the DBX-A130 / A130X with ADTECH ADT-8940A1 card\n\n" + cardInfo + L"\n\n" + cardDetails); break;
+        case ID_ALL: if (editable()) { current = -1; chosen.clear(); for (size_t i = 0; i < drawing.contours.size(); i++) chosen.push_back((int)i); replan(); } break;
+        case ID_NONE: if (editable()) { current = -1; chosen.clear(); replan(); } break;
+        case ID_REVERSE: if (editable()) { for (size_t i = 0; i < chosen.size(); i++) if (current < 0 || chosen[i] == current) reverseContour(base.contours[chosen[i]]); rescale(); replan(); } break;
         case ID_NEXTSTART:
             if (!editable()) break;
             for (size_t i = 0; i < chosen.size(); i++) {
+                if (current >= 0 && chosen[i] != current) continue;
                 Contour& c = base.contours[chosen[i]];
                 for (size_t k = 1; c.closed && k < c.pts.size(); k++) if (isCorner(c, k)) { setStart(c, k); break; }
             }
@@ -1272,7 +1391,7 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE, LPSTR, int show) {
     if (GetFileAttributesExW(lp.c_str(), GetFileExInfoStandard, &fa) && fa.nFileSizeLow > 5000000) MoveFileExW(lp.c_str(), (lp + L".old").c_str(), MOVEFILE_REPLACE_EXISTING);
     logFile = _wfopen(lp.c_str(), L"ab");
 
-    logLine(0, "program start 2.0");
+    logLine(0, "program start 2.1");
     CardReport rep;
     rep.log = logLine;
     card = findAdtCard(dir.c_str(), prm.cardNo, rep);

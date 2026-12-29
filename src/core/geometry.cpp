@@ -46,6 +46,15 @@ void setStart(Contour& c, size_t i) {
     if (c.closed && i < c.pts.size()) std::rotate(c.pts.begin(), c.pts.begin() + i, c.pts.end());
 }
 
+size_t splitEdge(Contour& c, size_t i, double t) {
+    size_t n = c.pts.size(), j = (i + 1) % n;
+    Pt a = c.pts[i], b = c.pts[j], p(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t);
+    if (dist(a, p) < 0.5 || t <= 0) return i;
+    if (dist(b, p) < 0.5 || t >= 1) return j;
+    c.pts.insert(c.pts.begin() + i + 1, p);
+    return i + 1;
+}
+
 void scaleDrawing(Drawing& d, double sx, double sy) {
     for (size_t i = 0; i < d.contours.size(); i++)
         for (size_t k = 0; k < d.contours[i].pts.size(); k++) {

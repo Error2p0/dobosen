@@ -63,10 +63,14 @@ ControlPath buildControl(const Contour& c, const Params& p) {
     return r;
 }
 
-// Parallel contour to the right of travel, which is the outside of the letter.
+// Parallel contour. For closed contours a positive offset is always outside, whichever way round they run;
+// for open ones it is to the right.
 static std::vector<Pt> offsetPath(const ControlPath& c, double d) {
     std::vector<Pt> o;
     size_t n = c.pts.size();
+    double area = 0;
+    for (size_t i = 0; i + 1 < n; i++) area += c.pts[i].p.x * c.pts[i + 1].p.y - c.pts[i + 1].p.x * c.pts[i].p.y;
+    if (c.closed && area < 0) d = -d;
     for (size_t i = 0; i < n; i++) {
         Pt b = c.pts[i].p;
         Pt a = i ? c.pts[i - 1].p : (c.closed ? c.pts[n - 2].p : b);

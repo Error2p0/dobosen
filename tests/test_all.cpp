@@ -250,6 +250,36 @@ static void testInsideCorner() {
     for (size_t i = 0; i < j.ops.size(); i++) if (j.ops[i].type == OP_SWING) CHECK(std::fabs(j.ops[i].a) <= 14.5);
 }
 
+// Any start and either direction: same size, same slots, only seen from the other side.
+static void testStartAndDirection() {
+    Params p = machine();
+    p.offset = 0.6;
+    Drawing d;
+    CHECK(loadPlt("PU0,0;PD8000,0,8000,4000,4000,4000,4000,8000,0,8000,0,0;PU;", d) == "");
+    const size_t n = d.contours[0].pts.size();
+    CHECK(n == 6);
+    for (int turn = 0; turn < 2; turn++)
+        for (size_t i = 0; i < n; i++) {
+            Contour c = d.contours[0];
+            setStart(c, i);
+            Pt start = c.pts[0];
+            if (turn) reverseContour(c);
+            NEAR(dist(c.pts[0], start), 0, 0);                        // turning round keeps the start
+            Job j = planJob(std::vector<ControlPath>(1, buildControl(c, p)), p);
+            CHECK(j.error == ""); CHECK(j.slots.size() == 7); NEAR(j.pieceLength[0], 804.8, 1e-6);
+            int back = 0;
+            for (size_t k = 1; k + 1 < j.slots.size(); k++) back += j.slots[k].back;
+            bool inside = start.x == 100 && start.y == 100;           // the inside corner is the joint
+            CHECK(back == (turn ? (inside ? 5 : 4) : (inside ? 0 : 1)));
+        }
+    Contour c = d.contours[0];
+    size_t k = splitEdge(c, 0, 0.25);
+    CHECK(c.pts.size() == n + 1); setStart(c, k);
+    Job j = planJob(std::vector<ControlPath>(1, buildControl(c, p)), p);
+    NEAR(j.pieceLength[0], 804.8, 1e-6); CHECK(j.slots.size() == 8);  // six corners and both ends
+    CHECK(splitEdge(c, 1, 0.0001) == 1 && splitEdge(c, 1, 0.9999) == 2 && c.pts.size() == n + 1);
+}
+
 static void testTrajectory() {
     Limits l = {133.3, 2374, 133.3, 6.3};
     std::vector<Pt> path;
@@ -487,7 +517,7 @@ static void testThread() {
 
 int main(int argc, char** argv) {
     struct { const char* n; void (*f)(); } t[] = {{"settings", testParams}, {"original_job", testAgainstOriginal},
-        {"drawings", testGeometry}, {"inside_corners", testInsideCorner}, {"materials", testMaterials}, {"trajectory", testTrajectory},
+        {"drawings", testGeometry}, {"inside_corners", testInsideCorner}, {"materials", testMaterials}, {"start_direction", testStartAndDirection}, {"trajectory", testTrajectory},
         {"machine", testMachine}, {"stop", testStop}, {"thread", testThread}};
     for (size_t i = 0; i < sizeof t / sizeof t[0]; i++)
         if (argc < 2 || std::string(argv[1]) == t[i].n) { std::printf("%s\n", t[i].n); t[i].f(); }

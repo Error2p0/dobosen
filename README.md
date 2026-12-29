@@ -88,7 +88,11 @@ Choose *Flat strip* first and enter its thickness and width under *Settings*.
 
 1. *Home machine* after switching on, after a stop and after a fault.
 2. Choose the kind of strip. Open a DXF or PLT (1 unit = 1 mm, otherwise set *Scale*).
-3. Click the contours to make. The numbers show the order. Right-click sets the start point.
+3. Click the contours to make. The numbers show the order. For each piece:
+   - **Start:** click a corner. For any other place, right-click the line and choose *Start exactly here*. Round
+     letters like O have no corner, so this is how to place their joint.
+   - **Direction:** click the green number or its arrow.
+   - Right-click also changes which piece comes first. *Reverse* and *Next corner* act on the piece clicked last.
 4. Feed the strip until it reaches past the cutter, then *START*.
 5. *Pause* waits after the current step. *STOP* or *Esc* stops at once, also while a message is open.
 
@@ -98,6 +102,13 @@ part already cut turns green in the drawing, and the bar below the strip shows t
 After a job the strip ends at the bender. *Retract strip* pulls it back 303 mm to the cutter.
 
 The STOP button depends on Windows. **In danger use the red button on the machine.**
+
+### What the direction changes
+
+The size stays the same. The direction decides which face of the strip ends up outside: turn it if the painted face or
+the folded edge is on the wrong side. Corners are then slotted from the other face, so red dots (front) become purple
+(back) and the cutter head turns by 180 degrees. Up to version 2.0 the direction also moved the offset to the other
+side of the line, which made turned letters smaller; this is corrected.
 
 ## What the program checks
 

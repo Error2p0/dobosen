@@ -31,4 +31,6 @@ std::string loadPlt(const std::string& data, Drawing& d);
 void reverseContour(Contour& c);
 // Makes pts[i] the first point of a closed contour.
 void setStart(Contour& c, size_t i);
+// Adds a point on the edge after pts[i] (or finds one that is already there) and returns its index.
+size_t splitEdge(Contour& c, size_t i, double t);
 void scaleDrawing(Drawing& d, double sx, double sy);
