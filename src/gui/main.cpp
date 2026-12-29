@@ -18,6 +18,16 @@
 typedef std::wstring W;
 
 static W wide(const std::string& s) { return W(s.begin(), s.end()); }   // program texts are plain ASCII
+static W fromUtf8(const std::string& s) {
+    wchar_t b[256];
+    int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)std::min<size_t>(s.size(), 200), b, 255);
+    return W(b, n);
+}
+static std::string toUtf8(const W& w) {
+    char b[800];
+    int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), (int)std::min<size_t>(w.size(), 200), b, 799, 0, 0);
+    return std::string(b, n);
+}
 static W fmt(const wchar_t* f, double a = 0, double b = 0, double c = 0) {
     wchar_t t[256];
     _snwprintf(t, 255, f, a, b, c);
@@ -58,13 +68,12 @@ struct RealClock : Clock {
 
 enum {
     ID_OPEN = 100, ID_SAVETEXT, ID_EXIT, ID_SETTINGS, ID_IMPORT, ID_NOTEPAD, ID_RELOAD, ID_CALIBRATE,
-    ID_BUTTONS, ID_TESTARC, ID_SWING0, ID_SWING180, ID_HELPTEXT, ID_ABOUT,
+    ID_BUTTONS, ID_TESTARC, ID_TESTARCR, ID_ARCRESULT, ID_SWING0, ID_SWING180, ID_HELPTEXT, ID_ABOUT,
     ID_SCALE = 200, ID_OFFSET, ID_GAP, ID_COPIES, ID_ALL, ID_NONE, ID_REVERSE, ID_NEXTSTART,
     ID_START, ID_PAUSE, ID_STOP, ID_HOME, ID_JOGF, ID_JOGB, ID_DIST, ID_FEEDBY, ID_RETRACT, ID_CLAMP,
-    ID_SPINDLE, ID_ANGLE, ID_BEND, ID_TESTSLOT, ID_STRIP
+    ID_SPINDLE, ID_ANGLE, ID_BEND, ID_TESTSLOT, ID_STRIP, ID_STRIPSET
 };
 static const wchar_t* TITLE = L"Dobosen Control";
-static const wchar_t* STRIP_NAME[] = {L"Flat strip", L"Folded edge strip"};
 static HINSTANCE inst;
 static HWND wnd, view;
 static HFONT font, bold, big;
@@ -195,6 +204,14 @@ static bool promptNumber(HWND owner, const W& title, const W& text, double& d) {
     return false;
 }
 
+static void rescale();
+static void showProfiles() {
+    SendDlgItemMessageW(wnd, ID_STRIP, CB_RESETCONTENT, 0, 0);
+    for (size_t i = 0; i < prm.profiles.size(); i++)
+        SendDlgItemMessageW(wnd, ID_STRIP, CB_ADDSTRING, 0, (LPARAM)fromUtf8(prm.profiles[i].name).c_str());
+    SendDlgItemMessageW(wnd, ID_STRIP, CB_SETCURSEL, prm.current, 0);
+}
+
 // ------------------------------------------------------------------- settings
 
 static W configPath() { return dir + L"DobosenControl.ini"; }
@@ -206,14 +223,21 @@ static bool saveSettings() {
 static bool applySettings(const Params& p, HWND owner) {
     std::string e = p.unsupported();
     if (!e.empty()) { MessageBoxW(owner, wide(e).c_str(), TITLE, MB_OK | MB_ICONWARNING); return false; }
+    Params n = p;
+    n.storeProfile();
     Command c(CMD_PARAMS);
-    c.params = p;
+    c.params = n;
     if (!post(c)) { MessageBoxW(owner, L"The machine is busy. Try again when it has stopped.", TITLE, MB_OK | MB_ICONWARNING); return false; }
-    prm = p;
+    bool turn = (n.holesClockwise > .5) != (prm.holesClockwise > .5);
+    prm = n;
     saveSettings();
-    SetDlgItemTextW(wnd, ID_OFFSET, fmt(L"%.6g", p.offset).c_str());
-    SetDlgItemTextW(wnd, ID_GAP, fmt(L"%.6g", p.gap).c_str());
-    SendDlgItemMessageW(wnd, ID_STRIP, CB_SETCURSEL, p.material, 0);
+    if (turn) {
+        for (size_t i = 0; i < base.contours.size(); i++) if (base.contours[i].hole) reverseContour(base.contours[i]);
+        rescale();
+    }
+    SetDlgItemTextW(wnd, ID_OFFSET, fmt(L"%.6g", n.offset).c_str());
+    SetDlgItemTextW(wnd, ID_GAP, fmt(L"%.6g", n.gap).c_str());
+    showProfiles();
     replan();
     return true;
 }
@@ -250,29 +274,29 @@ static std::string importOriginal(const W& from, Params& p, W& what) {
     if (bend < 0 || bend > 9) bend = 0;
     Params q = p;
     std::string e;
-    if (named) {
-        Params edged = p;
-        if (!(e = readGroup(from, 0, bend, q)).empty() || !(e = readGroup(from, 1, bend, edged)).empty()) return e;
-        q.material = FLAT;
-        q.copyMaterial(edged);
-        what = fmt(L"flat strip: group 1, folded edge: group 2, bend table %.0f", bend + 1);
-    } else {
-        if (!(e = readGroup(from, group, bend, q)).empty()) return e;
-        q.material = FLAT;
-        q.copyMaterial(q);
-        what = fmt(L"parameter group %.0f for both kinds of strip, bend table %.0f", group + 1, bend + 1);
-    }
+    Params edged = p;
+    if (!(e = readGroup(from, named ? 0 : group, bend, q)).empty() || !(e = readGroup(from, named ? 1 : group, bend, edged)).empty()) return e;
+    q.cutSpeed = edged.cutSpeed = q[Z_AUTOV];
+    q.profiles.clear();
+    q.current = 0;
+    q.storeProfile();
+    q.profiles[0].name = "Flat strip";
+    edged.profiles = q.profiles;
+    edged.current = 0;
+    edged.storeProfile();
+    q.profiles.push_back(edged.profiles[0]);
+    q.profiles[1].name = "Folded edge strip";
+    what = named ? fmt(L"flat strip: group 1, folded edge: group 2, bend table %.0f", bend + 1)
+                 : fmt(L"parameter group %.0f for both kinds of strip, bend table %.0f", group + 1, bend + 1);
     p = q;
     return "";
 }
 
 struct Extra { const wchar_t* label; const wchar_t* unit; double Params::*field; };
 static const Extra EXTRA[] = {
-    {L"Contour offset (strip outside the drawn line)", L"mm", &Params::offset},
     {L"Extra feed between pieces", L"mm", &Params::gap},
-    {L"Cutter motor spin-up time", L"ms", &Params::spinUpMs},
-    {L"Holes: 0 = counter-clockwise, 1 = clockwise (next drawing)", L"", &Params::holesClockwise}};
-static const int EXTRAS = 4;
+    {L"Cutter motor spin-up time", L"ms", &Params::spinUpMs}};
+static const int EXTRAS = 2;
 static Params edited;
 static HWND setList;
 static bool setDone, setOk;
@@ -321,7 +345,7 @@ static void settingsDialog() {
     setDone = setOk = false;
     RECT r;
     GetWindowRect(wnd, &r);
-    HWND h = CreateWindowExW(WS_EX_DLGMODALFRAME, L"DbxSettings", L"Machine settings", WS_POPUP | WS_CAPTION | WS_SYSMENU,
+    HWND h = CreateWindowExW(WS_EX_DLGMODALFRAME, L"DbxSettings", L"Machine settings (experts)", WS_POPUP | WS_CAPTION | WS_SYSMENU,
                              (r.left + r.right) / 2 - 310, (r.top + r.bottom) / 2 - 290, 620, 580, wnd, 0, inst, 0);
     setList = CreateWindowExW(WS_EX_CLIENTEDGE, WC_LISTVIEWW, L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS,
                               10, 10, 594, 480, h, (HMENU)2, inst, 0);
@@ -354,6 +378,179 @@ static void settingsDialog() {
         if (!IsDialogMessageW(h, &m)) { TranslateMessage(&m); DispatchMessageW(&m); }
     EnableWindow(wnd, TRUE);
     DestroyWindow(h);
+    SetForegroundWindow(wnd);
+}
+
+
+// Everyday settings of the selected strip.
+enum { F_NAME = 20, F_THICK, F_WIDTH, F_POSITION, F_OFFSET, F_CORNER, F_FEED, F_TRAVEL, F_CUTSPEED, F_PASSES, F_SLOTANG, F_SWING,
+       F_SWINGMAX, F_INSIDE, F_HOLES, F_LEFT, F_RIGHT, F_NEW, F_DELETE };
+static HWND sd;
+static bool sdDone;
+static Params sdp;
+
+static HWND sdAdd(const wchar_t* cls, const W& t, int id, int x, int y, int w, int h, DWORD style = 0, HFONT f = 0) {
+    bool ed = !wcscmp(cls, L"EDIT");
+    HWND c = CreateWindowExW(ed ? WS_EX_CLIENTEDGE : 0, cls, t.c_str(), WS_CHILD | WS_VISIBLE | style | (id ? WS_TABSTOP : 0) | (ed ? ES_AUTOHSCROLL : 0),
+                             x, y, w, h, sd, (HMENU)(INT_PTR)id, inst, 0);
+    SendMessageW(c, WM_SETFONT, (WPARAM)(f ? f : font), 0);
+    return c;
+}
+static void sdSet(int id, double d) { SetDlgItemTextW(sd, id, fmt(L"%.5g", d).c_str()); }
+static int sdSel(int id) { return (int)SendDlgItemMessageW(sd, id, CB_GETCURSEL, 0, 0); }
+static void sdFill() {
+    const Params& p = sdp;
+    SetDlgItemTextW(sd, F_NAME, fromUtf8(p.profiles[p.current].name).c_str());
+    sdSet(F_THICK, p.thickness); sdSet(F_WIDTH, p.width); sdSet(F_OFFSET, p.offset); sdSet(F_CORNER, p.cornerComp);
+    sdSet(F_FEED, p[X_AUTOV]); sdSet(F_TRAVEL, p[DOWN_STROKE]); sdSet(F_CUTSPEED, p.cutSpeed); sdSet(F_PASSES, p[TIMES]);
+    sdSet(F_SLOTANG, p[SLOT_ANG]); sdSet(F_SWINGMAX, p[FSWING_MAX] > 0 ? p[FSWING_MAX] : 14.5);
+    sdSet(F_LEFT, p[K_POSCONT] * 100); sdSet(F_RIGHT, p[K_NEGCONT] * 100);
+    CheckDlgButton(sd, F_SWING, p[FSWING_MODE] < .5 && p[FSWING_MAX] > 0 ? BST_CHECKED : BST_UNCHECKED);
+    SendDlgItemMessageW(sd, F_POSITION, CB_SETCURSEL, 0, 0);
+    SendDlgItemMessageW(sd, F_INSIDE, CB_SETCURSEL, p[SLOT_CTL] > .5 ? 1 : 0, 0);
+    SendDlgItemMessageW(sd, F_HOLES, CB_SETCURSEL, p.holesClockwise > .5 ? 1 : 0, 0);
+}
+// Takes one number from the window; complains and returns false when it makes no sense.
+static bool sdGet(int id, const wchar_t* name, double lo, double hi, double& out) {
+    wchar_t b[64];
+    GetDlgItemTextW(sd, id, b, 64);
+    double d;
+    if (toNumber(b, d) && d >= lo && d <= hi) { out = d; return true; }
+    MessageBoxW(sd, (W(name) + fmt(L": please enter a value from %.4g to %.4g.", lo, hi)).c_str(), TITLE, MB_OK | MB_ICONWARNING);
+    SetFocus(GetDlgItem(sd, id));
+    return false;
+}
+static bool sdRead() {
+    Params p = sdp;
+    double left, right, max, travel;
+    if (!sdGet(F_THICK, L"Thickness", 0, 5, p.thickness) || !sdGet(F_WIDTH, L"Width", 0, 200, p.width) ||
+        !sdGet(F_OFFSET, L"Offset", -10, 10, p.offset) || !sdGet(F_CORNER, L"Extra length per corner", -5, 5, p.cornerComp) ||
+        !sdGet(F_FEED, L"Feed speed", 300, 12000, p.v[X_AUTOV]) || !sdGet(F_TRAVEL, L"Cutter travel", 10, 185, travel) ||
+        !sdGet(F_CUTSPEED, L"Cutting speed", 300, 30000, p.cutSpeed) || !sdGet(F_PASSES, L"Passes", 1, 5, p.v[TIMES]) ||
+        !sdGet(F_SLOTANG, L"Slot corners sharper than", 5, 60, p.v[SLOT_ANG]) || !sdGet(F_SWINGMAX, L"Largest swing", 0, 30, max) ||
+        !sdGet(F_LEFT, L"Left bends", 50, 150, left) || !sdGet(F_RIGHT, L"Right bends", 50, 150, right)) return false;
+    p.v[TIMES] = std::floor(p[TIMES] + .5);
+    p.v[DOWN_STROKE] = p.v[BACK_DOWN_STROKE] = travel;
+    bool swing = IsDlgButtonChecked(sd, F_SWING) == BST_CHECKED;
+    p.v[FSWING_MODE] = swing ? 0 : 1;
+    if (swing) p.v[FSWING_MAX] = max;
+    p.v[SLOT_CTL] = sdSel(F_INSIDE) == 1;
+    p.holesClockwise = sdSel(F_HOLES) == 1;
+    // Tapped (tight) bends keep their relation to the others.
+    p.v[K_POSPAT] *= left / 100 / p[K_POSCONT]; p.v[K_POSCONT] = left / 100;
+    p.v[K_NEGPAT] *= right / 100 / p[K_NEGCONT]; p.v[K_NEGCONT] = right / 100;
+    wchar_t b[128];
+    GetDlgItemTextW(sd, F_NAME, b, 60);
+    std::string n = toUtf8(b);
+    p.profiles[p.current].name = n.empty() ? "Strip" : n;
+    std::string e = p.unsupported();
+    if (!e.empty()) { MessageBoxW(sd, wide(e).c_str(), TITLE, MB_OK | MB_ICONWARNING); return false; }
+    p.storeProfile();
+    sdp = p;
+    return true;
+}
+static LRESULT CALLBACK stripProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (m == WM_CTLCOLORSTATIC) { SetBkMode((HDC)w, TRANSPARENT); return (LRESULT)GetSysColorBrush(COLOR_BTNFACE); }
+    if (m == WM_COMMAND) {
+        int id = LOWORD(w);
+        if (id == F_POSITION && HIWORD(w) == CBN_SELCHANGE) {
+            int k = sdSel(F_POSITION);
+            double t = 0;
+            if (k > 0 && k != 2 && (!sdGet(F_THICK, L"Thickness", 0.1, 5, t))) SendDlgItemMessageW(sd, F_POSITION, CB_SETCURSEL, 0, 0);
+            else if (k > 0) sdSet(F_OFFSET, k == 1 ? t / 2 : k == 2 ? 0 : -t / 2);
+        } else if (id == IDOK) {
+            if (sdRead() && applySettings(sdp, sd)) sdDone = true;
+        } else if (id == IDCANCEL) sdDone = true;
+        else if (id == F_NEW && sdRead()) {
+            W n = L"New strip";
+            if (prompt(sd, L"New strip", L"Name of the new strip, for example \"Flat 0.8 x 80\".\nIt starts as a copy of the present one.", n) && !n.empty()) {
+                sdp.addProfile(toUtf8(n));
+                sdFill();
+            }
+        } else if (id == F_DELETE) {
+            if (sdp.profiles.size() < 2) MessageBoxW(sd, L"The last strip cannot be deleted.", TITLE, MB_OK | MB_ICONINFORMATION);
+            else if (MessageBoxW(sd, (L"Delete \"" + fromUtf8(sdp.profiles[sdp.current].name) + L"\"?").c_str(), TITLE, MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES) {
+                sdp.removeProfile(sdp.current);
+                sdFill();
+            }
+        }
+        return 0;
+    }
+    if (m == WM_CLOSE) { sdDone = true; return 0; }
+    return DefWindowProcW(h, m, w, l);
+}
+static void stripDialog() {
+    static bool reg = false;
+    if (!reg) {
+        WNDCLASSW c = {};
+        c.lpfnWndProc = stripProc; c.hInstance = inst; c.lpszClassName = L"DbxStrip";
+        c.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1); c.hCursor = LoadCursor(0, IDC_ARROW);
+        RegisterClassW(&c);
+        reg = true;
+    }
+    sdp = prm;
+    sdp.storeProfile();
+    sdDone = false;
+    RECT r, f = {0, 0, 660, 512};
+    GetWindowRect(wnd, &r);
+    const DWORD st = WS_POPUP | WS_CAPTION | WS_SYSMENU;
+    AdjustWindowRectEx(&f, st, FALSE, WS_EX_DLGMODALFRAME);
+    int fw = f.right - f.left, fh = f.bottom - f.top;
+    sd = CreateWindowExW(WS_EX_DLGMODALFRAME, L"DbxStrip", L"Strip and cut settings", st, std::max(0L, (r.left + r.right - fw) / 2),
+                         std::max(0L, (r.top + r.bottom - fh) / 2), fw, fh, wnd, 0, inst, 0);
+    struct Row { int col, y, id; const wchar_t* label; const wchar_t* unit; };
+    static const Row rows[] = {
+        {0, 66, F_THICK, L"Thickness", L"mm"}, {0, 94, F_WIDTH, L"Width (letter depth)", L"mm"},
+        {0, 150, F_OFFSET, L"Offset from the line", L"mm"}, {0, 178, F_CORNER, L"Extra length per corner", L"mm"},
+        {0, 206, F_FEED, L"Feed speed", L"mm/min"},
+        {1, 66, F_TRAVEL, L"Cutter travel (down)", L"mm"}, {1, 94, F_CUTSPEED, L"Cutting speed (down)", L"mm/min"},
+        {1, 122, F_PASSES, L"Passes per slot", L""}, {1, 150, F_SLOTANG, L"Slot corners sharper than", L"deg"},
+        {1, 206, F_SWINGMAX, L"Largest swing", L"deg"},
+        {0, 322, F_LEFT, L"Left bends", L"%"}, {0, 350, F_RIGHT, L"Right bends", L"%"}};
+    const int cx[] = {14, 342};
+    sdAdd(L"STATIC", L"Strip", 0, 14, 12, 40, 18, 0, bold);
+    sdAdd(L"EDIT", L"", F_NAME, 60, 9, 250, 23);
+    sdAdd(L"BUTTON", L"New strip...", F_NEW, 342, 8, 146, 25);
+    sdAdd(L"BUTTON", L"Delete this strip", F_DELETE, 498, 8, 146, 25);
+    sdAdd(L"STATIC", L"Material", 0, 14, 44, 200, 18, 0, bold);
+    sdAdd(L"STATIC", L"Slots", 0, 342, 44, 200, 18, 0, bold);
+    for (size_t i = 0; i < sizeof rows / sizeof rows[0]; i++) {
+        sdAdd(L"STATIC", rows[i].label, 0, cx[rows[i].col], rows[i].y + 3, 160, 18);
+        sdAdd(L"EDIT", L"", rows[i].id, cx[rows[i].col] + 164, rows[i].y, 76, 22);
+        sdAdd(L"STATIC", rows[i].unit, 0, cx[rows[i].col] + 246, rows[i].y + 3, 54, 18);
+    }
+    const DWORD dd = CBS_DROPDOWNLIST | WS_VSCROLL;
+    sdAdd(L"STATIC", L"Strip lies", 0, 14, 125, 90, 18);
+    sdAdd(L"COMBOBOX", L"", F_POSITION, 110, 122, 200, 160, dd);
+    const wchar_t* pos[] = {L"as the offset below says", L"outside the drawn line", L"centred on the line", L"inside the drawn line"};
+    for (int i = 0; i < 4; i++) SendDlgItemMessageW(sd, F_POSITION, CB_ADDSTRING, 0, (LPARAM)pos[i]);
+    sdAdd(L"BUTTON", L"Swing the cutter to open sharp corners", F_SWING, 342, 178, 300, 22, BS_AUTOCHECKBOX);
+    sdAdd(L"STATIC", L"Inside corners", 0, 342, 237, 100, 18);
+    sdAdd(L"COMBOBOX", L"", F_INSIDE, 442, 234, 202, 120, dd);
+    SendDlgItemMessageW(sd, F_INSIDE, CB_ADDSTRING, 0, (LPARAM)L"from the back (turns 180 deg)");
+    SendDlgItemMessageW(sd, F_INSIDE, CB_ADDSTRING, 0, (LPARAM)L"from the front");
+    sdAdd(L"STATIC", L"Holes run", 0, 342, 265, 100, 18);
+    sdAdd(L"COMBOBOX", L"", F_HOLES, 442, 262, 202, 120, dd);
+    SendDlgItemMessageW(sd, F_HOLES, CB_ADDSTRING, 0, (LPARAM)L"like outlines");
+    SendDlgItemMessageW(sd, F_HOLES, CB_ADDSTRING, 0, (LPARAM)L"the other way round");
+    sdAdd(L"STATIC", L"Bend strength", 0, 14, 300, 200, 18, 0, bold);
+    sdAdd(L"STATIC", L"100 % = as delivered. More bends tighter.\nMake a test arc (menu Test), then enter the result there: the program works out these values.",
+          0, 342, 322, 302, 50);
+    sdAdd(L"STATIC", L"Cut depth", 0, 14, 390, 200, 18, 0, bold);
+    sdAdd(L"STATIC", L"How deep the cutter goes into the metal is set by hand on the cutter itself: this machine has no motor for it. "
+                     L"Adjust it for every thickness, cut a \"Test slot\", fold it, and adjust again. The slot must leave a thin skin that folds without breaking.",
+          0, 14, 410, 630, 48);
+    sdAdd(L"BUTTON", L"Save", IDOK, 424, 472, 105, 30, BS_DEFPUSHBUTTON);
+    sdAdd(L"BUTTON", L"Cancel", IDCANCEL, 539, 472, 105, 30);
+    sdFill();
+    EnableWindow(wnd, FALSE);
+    ShowWindow(sd, SW_SHOW);
+    SetFocus(GetDlgItem(sd, F_THICK));
+    MSG m;
+    while (!sdDone && GetMessageW(&m, 0, 0, 0) > 0)
+        if (!IsDialogMessageW(sd, &m)) { TranslateMessage(&m); DispatchMessageW(&m); }
+    EnableWindow(wnd, TRUE);
+    DestroyWindow(sd);
     SetForegroundWindow(wnd);
 }
 
@@ -597,11 +794,10 @@ static void put(const wchar_t* cls, const wchar_t* text, int id, int x, int y, i
     placed.push_back(p);
 }
 static void buildPanel() {
-    put(L"BUTTON", L"Open drawing...", ID_OPEN, 16, 24, 152, 30);
-    put(L"COMBOBOX", L"", ID_STRIP, 176, 28, 152, 120, CBS_DROPDOWNLIST | WS_VSCROLL);
-    SendDlgItemMessageW(wnd, ID_STRIP, CB_ADDSTRING, 0, (LPARAM)STRIP_NAME[FLAT]);
-    SendDlgItemMessageW(wnd, ID_STRIP, CB_ADDSTRING, 0, (LPARAM)STRIP_NAME[EDGED]);
-    SendDlgItemMessageW(wnd, ID_STRIP, CB_SETCURSEL, prm.material, 0);
+    put(L"BUTTON", L"Open drawing...", ID_OPEN, 16, 24, 104, 30);
+    put(L"COMBOBOX", L"", ID_STRIP, 126, 28, 118, 200, CBS_DROPDOWNLIST | WS_VSCROLL);
+    put(L"BUTTON", L"Settings...", ID_STRIPSET, 250, 24, 78, 30);
+    showProfiles();
     put(L"STATIC", L"Scale", 0, 16, 64, 50, 18);
     put(L"EDIT", L"1", ID_SCALE, 70, 61, 70, 22);
     put(L"STATIC", L"Offset mm", 0, 170, 64, 76, 18);
@@ -703,7 +899,7 @@ static void paintMain(HDC d, const RECT& r) {
     textAt(d, x, y, fmt(L"Strip  %.2f mm", shown.pos[AX_FEED]), C_TEXT, font);
     textAt(d, x + 160, y, fmt(L"Encoder  %.2f mm", shown.encoder), C_TEXT, font);
     textAt(d, x, y + 18, fmt(L"Bender  %.2f deg", shown.pos[AX_BEND]), C_TEXT, font);
-    textAt(d, x + 160, y + 18, fmt(L"Cutter  %.1f / swing %.1f", shown.pos[AX_LIFT], shown.pos[AX_SWING]), C_TEXT, font);
+    textAt(d, x + 160, y + 18, fmt(L"Cutter  %.1f mm / %.1f deg", shown.pos[AX_LIFT], shown.pos[AX_SWING]), C_TEXT, font);
     y += 42;
     COLORREF g = C_DONE, o = RGB(230, 126, 34);
     lamp(d, x, y, L"Homed", shown.homed, g);
@@ -753,7 +949,7 @@ static void startJob() {
     if (!job.error.empty()) { info(wide(job.error), MB_ICONWARNING); return; }
     if (job.ops.empty()) { info(L"Select at least one contour: click on it in the drawing."); return; }
     if (!shown.homed) { info(L"Home the machine first.", MB_ICONWARNING); return; }
-    W s = W(STRIP_NAME[prm.material]) + fmt(L": start %.0f piece(s), %.2f m?\n\n", job.pieceStart.size(), (job.stripLength + prm[BEND_DIST] + prm.gap) / 1000);
+    W s = fromUtf8(prm.profiles[prm.current].name) + fmt(L": start %.0f piece(s), %.2f m?\n\n", job.pieceStart.size(), (job.stripLength + prm[BEND_DIST] + prm.gap) / 1000);
     if (!simulated) s += L"- The strip is in the rollers and reaches past the cutter.\n- The cover is closed and nobody reaches into the machine.\n- Compressed air is on.";
     if (!ask(s)) return;
     Command c(CMD_RUN);
@@ -778,22 +974,39 @@ static void calibrate() {
     if (ask(s + L"\nUse these values?") && applySettings(p, wnd)) lastFeed = 0;
 }
 
-static void testArc() {
+static double arcRadius;      // of the last test arc; negative = right bend
+static void testArc(bool left) {
     if (!editable()) return;
     double r = prm[TEST_R];
-    if (!promptNumber(wnd, L"Test arc", L"Radius of the test arc in mm.\nThe piece is about 200 mm long. Compare the result with the radius and adjust the bend strength or the bend table.", r)) return;
-    if (r < 5 || r > 2000) { info(L"Choose a radius between 5 and 2000 mm.", MB_ICONWARNING); return; }
+    if (!promptNumber(wnd, left ? L"Test arc, left bend" : L"Test arc, right bend",
+                      L"Radius of the test arc in mm. The piece is about 200 mm long.\nAfter making it, measure the radius and use Test > Enter test arc result.", r)) return;
+    if (r < 8 || r > 500) { info(L"Choose a radius between 8 and 500 mm.", MB_ICONWARNING); return; }
     Contour c;
-    double sweep = std::min(200 / r, 5.);
-    for (int i = 0; i <= 400; i++) c.pts.push_back(Pt(r * std::sin(sweep * i / 400), r * (1 - std::cos(sweep * i / 400))));
+    double sweep = std::min(200 / r, 5.), side = left ? 1 : -1;
+    for (int i = 0; i <= 400; i++) c.pts.push_back(Pt(r * std::sin(sweep * i / 400), side * r * (1 - std::cos(sweep * i / 400))));
     base = Drawing();
     base.contours.push_back(c);
     SetDlgItemTextW(wnd, ID_SCALE, L"1");
     scaleNow = 1;
     rescale();
     chosen.assign(1, 0);
+    arcRadius = r * side;
     SetWindowTextW(wnd, (fmt(L"Test arc R%.4g - ", r) + TITLE).c_str());
     replan();
+}
+static void arcResult() {
+    if (!editable()) return;
+    if (arcRadius == 0) { info(L"Make a test arc first: Test > Test arc."); return; }
+    double want = std::fabs(arcRadius), got = want;
+    if (!promptNumber(wnd, L"Test arc result", fmt(L"The arc was meant to have a radius of %.4g mm.\nWhich radius did you measure, in mm? (Lay it on a drawn circle.)", want), got)) return;
+    Params p = prm;
+    bool left = arcRadius > 0;
+    std::string e = applyArcResult(p, want, got, left);
+    if (!e.empty()) { info(wide(e), MB_ICONWARNING); return; }
+    ParamId k = left ? K_POSCONT : K_NEGCONT;
+    if (ask(W(left ? L"Left" : L"Right") + fmt(L" bends: strength %.1f %% -> %.1f %%\n\nUse this for \"", prm[k] * 100, p[k] * 100) +
+            fromUtf8(prm.profiles[prm.current].name) + L"\"? Then make another test arc to check."))
+        applySettings(p, wnd);
 }
 
 static const wchar_t* HELP =
@@ -838,14 +1051,16 @@ static void command(int id) {
             ctl->enableButtons(buttonsOn);
             CheckMenuItem(GetMenu(wnd), ID_BUTTONS, buttonsOn ? MF_CHECKED : MF_UNCHECKED);
             break;
-        case ID_TESTARC: testArc(); break;
+        case ID_TESTARC: testArc(true); break;
+        case ID_TESTARCR: testArc(false); break;
+        case ID_ARCRESULT: arcResult(); break;
         case ID_SWING0: post(Command(CMD_AXIS_TO, AX_SWING, 0)); break;
         case ID_SWING180:
             if (ask(L"This turns the cutter head to the back of the strip (180 degrees), as needed for inside corners.\n\nRemove the strip, watch the cutter, and be ready to press the emergency stop. Turn it now?"))
                 post(Command(CMD_AXIS_TO, AX_SWING, 180));
             break;
         case ID_HELPTEXT: info(HELP); break;
-        case ID_ABOUT: info(L"Dobosen Control 1.2\nfor the DBX-A130 / A130X with ADTECH ADT-8940A1 card\n\n" + cardInfo + L"\n\n" + cardDetails); break;
+        case ID_ABOUT: info(L"Dobosen Control 1.3\nfor the DBX-A130 / A130X with ADTECH ADT-8940A1 card\n\n" + cardInfo + L"\n\n" + cardDetails); break;
         case ID_ALL: if (editable()) { chosen.clear(); for (size_t i = 0; i < drawing.contours.size(); i++) chosen.push_back((int)i); replan(); } break;
         case ID_NONE: if (editable()) { chosen.clear(); replan(); } break;
         case ID_REVERSE: if (editable()) { for (size_t i = 0; i < chosen.size(); i++) doReverse(base.contours[chosen[i]], 0); rescale(); replan(); } break;
@@ -859,11 +1074,13 @@ static void command(int id) {
             break;
         case ID_STRIP: {
             int m = (int)SendDlgItemMessageW(wnd, ID_STRIP, CB_GETCURSEL, 0, 0);
+            if (m == prm.current) break;
             Params q = prm;
-            q.setMaterial(m == EDGED ? EDGED : FLAT);
-            if (q.material != prm.material && (!editable() || !applySettings(q, wnd))) SendDlgItemMessageW(wnd, ID_STRIP, CB_SETCURSEL, prm.material, 0);
+            q.selectProfile(m);
+            if (!editable() || !applySettings(q, wnd)) SendDlgItemMessageW(wnd, ID_STRIP, CB_SETCURSEL, prm.current, 0);
             break;
         }
+        case ID_STRIPSET: if (editable()) stripDialog(); break;
         case ID_START: startJob(); break;
         case ID_PAUSE: if (shown.state == ST_PAUSED) ctl->pause(false); else if (jobRunning) ctl->pause(true); break;
         case ID_STOP: ctl->stop(); break;
@@ -887,9 +1104,11 @@ static void command(int id) {
         }
         case ID_BEND: post(Command(CMD_AXIS_TO, AX_BEND, field(ID_ANGLE, 0))); break;
         case ID_TESTSLOT: {
-            if (!simulated && !ask(L"Cut one slot for a 90 degree corner at the present strip position?")) break;
+            static double corner = 90;
+            if (!promptNumber(wnd, L"Test slot", L"Cuts one slot at the present strip position.\nFor a corner of how many degrees? (90 = right angle)", corner)) break;
+            if (corner < 5 || corner > 170) { corner = 90; info(L"Choose an angle from 5 to 170 degrees.", MB_ICONWARNING); break; }
             Command c(CMD_OPS);
-            c.ops = slotOps(90, prm, false);
+            c.ops = slotOps(corner, prm, false);
             post(c);
             break;
         }
@@ -1002,13 +1221,17 @@ static HMENU buildMenu() {
     AppendMenuW(f, MF_STRING, ID_SAVETEXT, L"&Save job as text...");
     AppendMenuW(f, MF_SEPARATOR, 0, 0);
     AppendMenuW(f, MF_STRING, ID_EXIT, L"E&xit");
-    AppendMenuW(s, MF_STRING, ID_SETTINGS, L"&Machine settings...");
+    AppendMenuW(s, MF_STRING, ID_STRIPSET, L"&Strip and cut settings...");
+    AppendMenuW(s, MF_STRING, ID_SETTINGS, L"All &machine settings (experts)...");
     AppendMenuW(s, MF_STRING, ID_CALIBRATE, L"&Calibrate feed...");
     AppendMenuW(s, MF_STRING, ID_IMPORT, L"&Import from original program...");
     AppendMenuW(s, MF_SEPARATOR, 0, 0);
     AppendMenuW(s, MF_STRING, ID_NOTEPAD, L"Edit settings and bend table in &Notepad");
     AppendMenuW(s, MF_STRING, ID_RELOAD, L"&Reload settings file");
-    AppendMenuW(t, MF_STRING, ID_TESTARC, L"Test &arc...");
+    AppendMenuW(t, MF_STRING, ID_TESTARC, L"Test arc, &left bend...");
+    AppendMenuW(t, MF_STRING, ID_TESTARCR, L"Test arc, &right bend...");
+    AppendMenuW(t, MF_STRING, ID_ARCRESULT, L"&Enter test arc result...");
+    AppendMenuW(t, MF_SEPARATOR, 0, 0);
     AppendMenuW(t, MF_STRING, ID_SWING180, L"Turn cutter to the &back (180 deg)");
     AppendMenuW(t, MF_STRING, ID_SWING0, L"Turn cutter to the &front (0 deg)");
     AppendMenuW(t, MF_SEPARATOR, 0, 0);
@@ -1034,7 +1257,7 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE, LPSTR, int show) {
     W startNote;
     std::string t, e;
     bool have = readFile(configPath(), t);
-    if (have && t.find("[other_material]") == std::string::npos) {   // written by version 1.0, folded edge only
+    if (have && t.find("[other_material]") == std::string::npos && t.find("[profile]") == std::string::npos) {   // written by version 1.0, folded edge only
         MoveFileExW(configPath().c_str(), (configPath() + L".old").c_str(), MOVEFILE_REPLACE_EXISTING);
         have = false;
     }
@@ -1048,12 +1271,13 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE, LPSTR, int show) {
         } else startNote = L"The settings of the original program could not be imported:\n" + wide(e);
     } else if (!have) startNote = L"No settings were found next to this program.\n\nFor work on the machine, copy DobosenControl.exe into the folder of the original program (the one with 8940A1.dll and SysPara) and start it there.";
 
+    prm.storeProfile();
     W lp = dir + L"DobosenControl.log";
     WIN32_FILE_ATTRIBUTE_DATA fa;
     if (GetFileAttributesExW(lp.c_str(), GetFileExInfoStandard, &fa) && fa.nFileSizeLow > 5000000) MoveFileExW(lp.c_str(), (lp + L".old").c_str(), MOVEFILE_REPLACE_EXISTING);
     logFile = _wfopen(lp.c_str(), L"ab");
 
-    logLine(0, "program start 1.2");
+    logLine(0, "program start 1.3");
     CardReport rep;
     rep.log = logLine;
     card = findAdtCard(dir.c_str(), prm.cardNo, rep);

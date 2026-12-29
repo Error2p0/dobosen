@@ -5,7 +5,7 @@
 #include <cstdio>
 
 static const char* axisName(int a) {
-    static const char* n[] = {"", "strip feed", "bender", "cutter lift", "cutter swing"};
+    static const char* n[] = {"", "strip feed", "bender", "cutter up/down", "cutter swing"};
     return n[a];
 }
 
@@ -234,7 +234,8 @@ void Controller::homeAxis(int a) {
     checkStop();
     long from = 0, to = 0;
     card.get_command_pos(a, &from);
-    const long reach = std::lround(dir * 400 * ppu(a));
+    // The cutter slide is about 180 mm long; do not push on if its switch fails.
+    const long reach = std::lround(dir * (a == AX_LIFT ? 220 : 400) * ppu(a));
     bool seen = card.read_bit(home) == 0;
     setSpeed(a, p[hv]);
     // Already on the switch: the card may ignore the move, which is fine.
@@ -401,7 +402,7 @@ void Controller::doOp(const Op& op) {
             if (op.a > 1 && (card.get_out(OUT_CLAMP) != 1 || card.read_bit(IN_CLAMPED) != 0))
                 fail("The strip is not clamped; the cutter stays up.");
             if (op.a > 1 && card.get_out(OUT_SPINDLE) != 1) fail("The cutter motor is off; the cutter stays up.");
-            moveTo(AX_LIFT, op.a, p[Z_AUTOV]);
+            moveTo(AX_LIFT, op.a, op.a > 1 ? p.cutSpeed : p[Z_AUTOV]);
             break;
         case OP_DWELL: wait(op.a); break;
         case OP_PAUSE: wait(op.a * 1000); break;

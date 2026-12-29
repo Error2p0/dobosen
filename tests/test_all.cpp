@@ -285,26 +285,61 @@ struct Rig {
     void clean() { for (size_t i = 0; i < sim.violations.size(); i++) { CHECK(!"unsafe"); std::printf("  unsafe: %s\n", sim.violations[i].c_str()); } }
 };
 
-// Flat strip (group 1) and folded edge (group 2) of the original program.
+// Strip profiles: flat (group 1) and folded edge (group 2) of the original program, and new ones.
 static void testMaterials() {
     Params edged = machine(), p = edged;
     CHECK(parseSysIni(slurp("SYS_0.ini"), p) == ""); parseFormText(slurp("formtext_0.ini"), p);
-    p.material = FLAT; p.copyMaterial(edged);
     CHECK(p.unsupported() == ""); NEAR(p[FSWING_MAX], -20.5, 0); NEAR(p.offset, 0, 0);
     ControlPath c = originalPoints("original_points.dat");
-    Job j = planJob(std::vector<ControlPath>(1, c), p);
-    CHECK(j.error == "" && j.slots.size() == 3); 
+    std::vector<ControlPath> one(1, c);
+    Job j = planJob(one, p);
+    CHECK(j.error == "" && j.slots.size() == 3);
     double drawn = 0;
     for (size_t i = 1; i < c.pts.size(); i++) drawn += dist(c.pts[i - 1].p, c.pts[i].p);
     NEAR(j.pieceLength[0], drawn, 1e-6);
     for (size_t i = 0; i < j.ops.size(); i++) if (j.ops[i].type == OP_SWING) NEAR(j.ops[i].a, 0, 0);   // straight slots
-    Rig r(p); r.run(Command(CMD_HOME)); CHECK(r.job(j).message == "Job finished."); CHECK(r.sim.cuts.size() == 3); r.clean();
+    { Rig r(p); r.run(Command(CMD_HOME)); CHECK(r.job(j).message == "Job finished."); CHECK(r.sim.cuts.size() == 3); r.clean(); }
+
+    // The settings file written by version 1.2 keeps both kinds of strip.
     Params q;
-    CHECK(loadConfig(saveConfig(p), q) == ""); CHECK(q.material == FLAT); NEAR(q[FSWING_MAX], -20.5, 0);
-    q.setMaterial(EDGED); NEAR(q[FSWING_MAX], 14.5, 0); NEAR(q[FSWING_MODE], 0, 0); NEAR(q.offset, .6, 1e-9);
-    for (int i = 0; i < PARAM_COUNT; i++) if (i != SEQ) NEAR(q.v[i], edged.v[i], 1e-9 * std::fabs(edged.v[i]));
-    q.v[X_PPU] = 160; q.v[K_POSCONT] = 1.1; q.setMaterial(FLAT);   // feed calibration is shared, bend strength is not
-    NEAR(q[X_PPU], 160, 0); NEAR(q[K_POSCONT], 1, 0); NEAR(q.offset, 0, 0);
+    CHECK(loadConfig(slurp("config_1_2.ini"), q) == "");
+    CHECK(q.profiles.size() == 2 && q.current == 0 && q.profiles[0].name == "Flat strip" && q.profiles[1].name == "Folded edge strip");
+    NEAR(q[FSWING_MODE], 1, 0); NEAR(q.offset, 0, 0); NEAR(q[Z_PPU], 36.23636363, 1e-9); NEAR(q[TIMES], 1, 0); NEAR(q.cutSpeed, 20000, 0);
+    q.selectProfile(1); NEAR(q[FSWING_MODE], 0, 0); NEAR(q[FSWING_MAX], 14.5, 0); NEAR(q.offset, .6, 1e-9); NEAR(q[TIMES], 1, 0); NEAR(q[X_AUTOV], 8000, 0);
+
+    q.addProfile("Hlinik 0.8 \xC4\x8D");
+    q.thickness = 0.8; q.width = 80; q.v[K_POSCONT] = 1.1; q.v[X_PPU] = 160; q.cutSpeed = 5000;
+    Params t;
+    CHECK(loadConfig(saveConfig(q), t) == ""); CHECK(t.profiles.size() == 3 && t.current == 2 && t.profiles[2].name == q.profiles[2].name);
+    NEAR(t.thickness, .8, 1e-12); NEAR(t.width, 80, 0); NEAR(t[K_POSCONT], 1.1, 1e-12); NEAR(t.cutSpeed, 5000, 0);
+    t.selectProfile(0); NEAR(t[K_POSCONT], 1, 0); NEAR(t.thickness, 0, 0); NEAR(t[X_PPU], 160, 0);   // calibration is shared
+    t.selectProfile(2); NEAR(t.thickness, .8, 1e-12);
+    t.removeProfile(2); CHECK(t.profiles.size() == 2 && t.current == 1); t.removeProfile(0); t.removeProfile(0); CHECK(t.profiles.size() == 1);
+
+    // Extra length: a rectangle has four corners, the one at the joint shared by both ends.
+    Drawing d; CHECK(loadPlt("PU0,0;PD8000,0,8000,4000,0,4000,0,0;PU;", d) == "");
+    std::vector<ControlPath> rect(1, buildControl(d.contours[0], p));
+    p.cornerComp = 0.5;
+    Job k = planJob(rect, p);
+    NEAR(k.pieceLength[0], 602, 1e-6); NEAR(k.slots[1].x - k.slots[0].x, k.slots[3].x - k.slots[2].x, 1e-6);
+    p.cornerComp = -150; CHECK(planJob(rect, p).error != ""); p.cornerComp = 0;
+    p.width = 150; p.v[DOWN_STROKE] = 100; CHECK(p.warnings().size() == 2); p.width = 0; p.v[DOWN_STROKE] = 178;
+
+    // Test arc: too open means stronger; the corrected value would have given the wanted radius.
+    p.v[K_POSCONT] = p.v[K_POSPAT] = 1;
+    CHECK(applyArcResult(p, 50, 60, true) == ""); CHECK(p[K_POSCONT] > 1 && p[K_POSCONT] < 1.1); NEAR(p[K_NEGCONT], 1, 0);
+    NEAR(p.bendAngle(60, true) * p[K_POSCONT], p.bendAngle(50, true), 1e-9);
+    CHECK(applyArcResult(p, 50, 45, false) == ""); CHECK(p[K_NEGCONT] < 1);
+    CHECK(applyArcResult(p, 50, 5000, true) != ""); CHECK(applyArcResult(p, 20, 300, true) != "");
+
+    // Cutting speed: the way down takes longer, the way up does not.
+    Params slow = machine(); slow.cutSpeed = 2000;
+    Rig a(machine()), b(slow);
+    Command op(CMD_OPS); op.ops = slotOps(90, slow, false);
+    a.run(Command(CMD_HOME)); b.run(Command(CMD_HOME));
+    double ta = a.clk.t, tb = b.clk.t;
+    a.run(op); b.run(op); ta = a.clk.t - ta; tb = b.clk.t - tb;
+    NEAR(tb - ta, 178 / 2000. * 60 - 178 / 20000. * 60, 0.1); b.clean();
 }
 
 static Job letters(const Params& p) {
@@ -356,6 +391,7 @@ static void testMachine() {
       CHECK(s.state == ST_FAULT && s.message.find("clamp") != std::string::npos); CHECK(r.sim.cuts.empty()); r.clean(); }
     { Rig r(p); r.run(Command(CMD_HOME)); r.sim.encoderDead = true; Status s = r.job(j);
       CHECK(s.state == ST_FAULT && s.message.find("encoder") != std::string::npos); CHECK(r.sim.cuts.size() <= 1); r.clean(); }
+    { Rig r(p); r.sim.noHomeSwitch = true; r.run(Command(CMD_HOME)); CHECK(r.sim.truePos(AX_LIFT) / p[Z_PPU] > -200); }
     { Rig r(p); r.sim.noHomeSwitch = true; Status s = r.run(Command(CMD_HOME));
       CHECK(s.state == ST_FAULT && !s.homed); CHECK(r.job(j).state == ST_FAULT); r.clean(); }
     { Rig r(p); r.run(Command(CMD_HOME)); r.sim.limitAt = 700; Status s = r.job(j);

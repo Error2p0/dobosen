@@ -8,7 +8,7 @@ Worked out from the wiring photos, `SysPara`, the last job (`G5.dat`) and the be
 |---|---|---|---|---|---|---|
 | X 1 | strip feed 送料 | mm | 157.9525 | IN2 (not fitted) | - | - |
 | Y 2 | bender 折弯 | deg | 166.6667 | IN8 | + | -70 |
-| Z 3 | cutter lift 升降 | deg | 36.2364 | IN14 | - | +1 |
+| Z 3 | cutter up/down 升降 | mm | 36.2364 | IN14 | - | +1 |
 | A 4 | cutter swing 摆刀 | deg | 27.7778 | IN20 | - | +34 |
 
 Pulse + direction (card default). Speeds are units/min; acceleration = value x 10000 x 125 pulses/s2.
@@ -30,6 +30,9 @@ Switches are active low. Feed encoder on X: 106.3957 pulses/mm.
 
 Settle, correct X from the encoder, clamp, swing to 0 (or 180 for the back), motor on, then `PDNU`: swing P,
 down, swing N, up. Motor off, swing back, release.
+
+The strip stands upright. Z carries the cutter down across its width (178 mm). There is no motor for the cut depth: the
+original supports one only when `进退刀控制` is 1, here it is 0, and the cabinet has four drives.
 
 Swing = (corner angle - blade angle 61) / 2, limited to 14.5. In a corner P = +swing and N = -swing. At the start of
 a piece both are -swing, at the end both +swing. Mode 1 or a negative limit (flat strip, group 1) means no swing.

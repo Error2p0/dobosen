@@ -13,7 +13,7 @@ enum State { ST_IDLE, ST_BUSY, ST_RUNNING, ST_PAUSED, ST_FAULT };
 struct Status {
     State state;
     std::string message;
-    double pos[5];           // strip mm, bender deg, lift deg, swing deg (index = Axis)
+    double pos[5];           // strip mm, bender deg, cutter down mm, swing deg (index = Axis)
     double encoder;          // mm
     bool homed;
     unsigned inputs, outputs;   // bit set = signal active

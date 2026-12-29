@@ -228,6 +228,16 @@ Job planJob(const std::vector<ControlPath>& pieces, const Params& p) {
         std::vector<Pt> o = offsetPath(c, p.offset);
         std::vector<double> s(1, 0);
         for (size_t i = 1; i < o.size(); i++) s.push_back(s.back() + dist(o[i - 1], o[i]));
+        if (p.cornerComp != 0) {   // half of it on each side of a corner
+            double add = 0;
+            for (size_t i = 0; i < s.size(); i++) {
+                bool mid = i > 0 && i + 1 < s.size();
+                if (c.pts[i].corner && mid) { s[i] += add + p.cornerComp / 2; add += p.cornerComp; }
+                else if (i == 0) add = p.cornerComp / 2;
+                else s[i] += add + (i + 1 == s.size() ? p.cornerComp / 2 : 0);
+            }
+            for (size_t i = 1; i < s.size(); i++) if (s[i] <= s[i - 1]) { job.error = "The length correction per corner is larger than a side of this contour."; return job; }
+        }
         double endTurn = c.closed ? c.endTurn : p[BLADE_ANG];
         job.slots.push_back(makeSlot(start, endTurn, SLOT_START, (int)k, p));
         for (size_t i = 1; i + 1 < c.pts.size(); i++)
@@ -311,7 +321,7 @@ std::string describe(const Op& op) {
         case OP_SPINDLE_ON: return "Cutter motor on";
         case OP_SPINDLE_OFF: return "Cutter motor off";
         case OP_SWING: std::sprintf(b, "Swing cutter to %.2f deg", op.a); break;
-        case OP_LIFT: std::sprintf(b, op.a == 0 ? "Cutter up" : "Cutter down to %.1f deg", op.a); break;
+        case OP_LIFT: std::sprintf(b, op.a == 0 ? "Cutter up" : "Cutter down %.1f mm", op.a); break;
         case OP_DWELL: std::sprintf(b, "Wait %.0f ms", op.a); break;
         case OP_PAUSE: std::sprintf(b, "Pause %.0f s - take the finished piece", op.a); break;
         default: return "?";
