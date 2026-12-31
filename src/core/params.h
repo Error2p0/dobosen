@@ -28,7 +28,7 @@ extern const ParamInfo PARAM_INFO[PARAM_COUNT];
 typedef std::vector<std::pair<double, double> > Table;
 
 // Settings kept separately for every kind of strip.
-const int PROFILE_FIELDS = 20;
+const int PROFILE_FIELDS = 21;
 struct Profile {
     std::string name;             // UTF-8
     double f[PROFILE_FIELDS];
@@ -48,6 +48,7 @@ struct Params {
     double thickness, width;      // of the strip, mm; 0 = not entered
     double cutSpeed;              // cutter down through the strip, mm/min
     double cornerComp;            // extra strip per corner, mm
+    double bitDiameter;           // of the router that cuts the acrylic faces, mm; 0 = corners fit as drawn
     std::vector<Profile> profiles;
     int current;                  // the profile the values above belong to
 

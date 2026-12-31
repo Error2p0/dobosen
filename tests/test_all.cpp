@@ -372,6 +372,54 @@ static void testMaterials() {
     NEAR(tb - ta, 178 / 2000. * 60 - 178 / 20000. * 60, 0.1); b.clean();
 }
 
+// Corners made shorter for faces cut with a round router bit.
+static void testShorterCorners() {
+    Params p = machine();
+    p.offset = 0;
+    Drawing d;   // L with a square hole
+    CHECK(loadPlt("PU0,0;PD8000,0,8000,4000,4000,4000,4000,8000,0,8000,0,0;PU;PU400,400;PD2000,400,2000,2000,400,2000,400,400;PU;", d) == "");
+    CHECK(d.contours.size() == 2 && !d.contours[0].hole && d.contours[1].hole);
+    Contour l = d.contours[0], h = d.contours[1];
+    NEAR(planJob(std::vector<ControlPath>(1, buildControl(l, p)), p).pieceLength[0], 800, 1e-6);
+    p.bitDiameter = 6;
+    const double one = 3 * (2 - 4 * std::sin(M_PI / 8));                       // 1.41 mm at a right angle
+    NEAR(one, 1.408, 0.001);
+    for (int turn = 0; turn < 2; turn++)
+        for (size_t i = 0; i < 6; i++) {                                       // one inside corner; four in the hole
+            Contour c = l;
+            setStart(c, i);
+            if (turn) reverseContour(c);
+            Job j = planJob(std::vector<ControlPath>(1, buildControl(c, p)), p);
+            NEAR(j.pieceLength[0], 800 - one, 1e-6); CHECK(j.slots.size() == 7);
+        }
+    Job j = planJob(std::vector<ControlPath>(1, buildControl(h, p)), p);
+    NEAR(j.pieceLength[0], 160 - 4 * one, 1e-6);
+    for (size_t k = 1; k < j.slots.size(); k++) NEAR(j.slots[k].x - j.slots[k - 1].x, 40 - one, 1e-6);   // evenly
+    p.offset = 0.4; NEAR(planJob(std::vector<ControlPath>(1, buildControl(l, p)), p).pieceLength[0], 800 + 8 * .4 - one * 2.6 / 3, 1e-6); p.offset = 0;
+
+    // One corner by hand: found again after turning, a new start and scaling; 0 switches the automatic value off.
+    Drawing e = d;
+    Pt corner(0, 0), inner(100, 100);
+    setFix(e.contours[0], corner, 5);
+    setFix(e.contours[0], inner, 0);
+    reverseContour(e.contours[0]); setStart(e.contours[0], 2);
+    scaleDrawing(e, 2, 2);
+    j = planJob(std::vector<ControlPath>(1, buildControl(e.contours[0], p)), p);
+    NEAR(j.pieceLength[0], 1600 - 5, 1e-6);
+    for (size_t i = 0; i < 6; i++) { Contour c = e.contours[0]; setStart(c, i); NEAR(planJob(std::vector<ControlPath>(1, buildControl(c, p)), p).pieceLength[0], 1595, 1e-6); }
+    clearFix(e.contours[0], Pt(200, 200));
+    NEAR(planJob(std::vector<ControlPath>(1, buildControl(e.contours[0], p)), p).pieceLength[0], 1595 - one, 1e-6);
+    setFix(l, corner, 300); CHECK(planJob(std::vector<ControlPath>(1, buildControl(l, p)), p).error != "");
+
+    // Curves next to a shortened corner stay in order and the job runs.
+    Drawing real; CHECK(loadDxf(slurp("original_drawing.dxf"), real) == "");
+    p.bitDiameter = 12;
+    std::vector<ControlPath> all;
+    for (size_t i = 0; i < real.contours.size(); i++) all.push_back(buildControl(real.contours[i], p));
+    Job q = planJob(all, p); CHECK(q.error == "");
+    Rig r(p); r.run(Command(CMD_HOME)); CHECK(r.job(q).message == "Job finished."); CHECK(r.sim.cuts.size() == q.slots.size()); r.clean();
+}
+
 static Job letters(const Params& p) {
     Drawing d;   // L with an inside corner, a disc, a large ring: jobs overlap at the bender
     CHECK(loadDxf(dxf("0\nLWPOLYLINE\n70\n1\n10\n0\n20\n0\n10\n300\n20\n0\n10\n300\n20\n80\n10\n80\n20\n80\n10\n80\n20\n400\n10\n0\n20\n400\n"
@@ -517,7 +565,7 @@ static void testThread() {
 
 int main(int argc, char** argv) {
     struct { const char* n; void (*f)(); } t[] = {{"settings", testParams}, {"original_job", testAgainstOriginal},
-        {"drawings", testGeometry}, {"inside_corners", testInsideCorner}, {"materials", testMaterials}, {"start_direction", testStartAndDirection}, {"trajectory", testTrajectory},
+        {"drawings", testGeometry}, {"inside_corners", testInsideCorner}, {"materials", testMaterials}, {"start_direction", testStartAndDirection}, {"shorter_corners", testShorterCorners}, {"trajectory", testTrajectory},
         {"machine", testMachine}, {"stop", testStop}, {"thread", testThread}};
     for (size_t i = 0; i < sizeof t / sizeof t[0]; i++)
         if (argc < 2 || std::string(argv[1]) == t[i].n) { std::printf("%s\n", t[i].n); t[i].f(); }

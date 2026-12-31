@@ -75,7 +75,7 @@ enum {
     ID_SCALE = 200, ID_OFFSET, ID_GAP, ID_COPIES, ID_ALL, ID_NONE, ID_REVERSE, ID_NEXTSTART,
     ID_START, ID_PAUSE, ID_STOP, ID_HOME, ID_JOGF, ID_JOGB, ID_DIST, ID_FEEDBY, ID_RETRACT, ID_CLAMP,
     ID_SPINDLE, ID_ANGLE, ID_BEND, ID_TESTSLOT, ID_STRIP, ID_STRIPSET, ID_TESTS, ID_MORE,
-    ID_STARTCORNER = 300, ID_STARTHERE, ID_TURN, ID_FIRST, ID_TOGGLE
+    ID_STARTCORNER = 300, ID_STARTHERE, ID_TURN, ID_FIRST, ID_TOGGLE, ID_SHORTER
 };
 static const wchar_t* TITLE = L"Dobosen Control";
 static HINSTANCE inst;
@@ -331,7 +331,7 @@ static void settingsDialog() {
 
 // Everyday settings of the selected strip.
 enum { F_NAME = 20, F_THICK, F_WIDTH, F_POSITION, F_OFFSET, F_CORNER, F_FEED, F_TRAVEL, F_CUTSPEED, F_PASSES, F_SLOTANG, F_SWING,
-       F_SWINGMAX, F_INSIDE, F_HOLES, F_LEFT, F_RIGHT, F_NEW, F_DELETE };
+       F_SWINGMAX, F_INSIDE, F_HOLES, F_LEFT, F_RIGHT, F_BIT, F_NEW, F_DELETE };
 static HWND sd;
 static Params sdp;
 
@@ -341,7 +341,7 @@ static void sdPick(int id, int i) { ui::select(GetDlgItem(sd, id), i); }
 static void sdFill() {
     const Params& p = sdp;
     SetDlgItemTextW(sd, F_NAME, fromUtf8(p.profiles[p.current].name).c_str());
-    sdSet(F_THICK, p.thickness); sdSet(F_WIDTH, p.width); sdSet(F_OFFSET, p.offset); sdSet(F_CORNER, p.cornerComp);
+    sdSet(F_THICK, p.thickness); sdSet(F_WIDTH, p.width); sdSet(F_OFFSET, p.offset); sdSet(F_CORNER, p.cornerComp); sdSet(F_BIT, p.bitDiameter);
     sdSet(F_FEED, p[X_AUTOV]); sdSet(F_TRAVEL, p[DOWN_STROKE]); sdSet(F_CUTSPEED, p.cutSpeed); sdSet(F_PASSES, p[TIMES]);
     sdSet(F_SLOTANG, p[SLOT_ANG]); sdSet(F_SWINGMAX, p[FSWING_MAX] > 0 ? p[FSWING_MAX] : 14.5);
     sdSet(F_LEFT, p[K_POSCONT] * 100); sdSet(F_RIGHT, p[K_NEGCONT] * 100);
@@ -365,7 +365,7 @@ static bool sdRead() {
     double left, right, max, travel;
     if (!sdGet(F_THICK, L"Thickness", 0, 5, p.thickness) || !sdGet(F_WIDTH, L"Width", 0, 200, p.width) ||
         !sdGet(F_OFFSET, L"Offset", -10, 10, p.offset) || !sdGet(F_CORNER, L"Extra length per corner", -5, 5, p.cornerComp) ||
-        !sdGet(F_FEED, L"Feed speed", 300, 12000, p.v[X_AUTOV]) || !sdGet(F_TRAVEL, L"Cutter travel", 10, 185, travel) ||
+        !sdGet(F_BIT, L"Plexi router bit", 0, 50, p.bitDiameter) || !sdGet(F_FEED, L"Feed speed", 300, 12000, p.v[X_AUTOV]) || !sdGet(F_TRAVEL, L"Cutter travel", 10, 185, travel) ||
         !sdGet(F_CUTSPEED, L"Cutting speed", 300, 30000, p.cutSpeed) || !sdGet(F_PASSES, L"Passes", 1, 5, p.v[TIMES]) ||
         !sdGet(F_SLOTANG, L"Slot corners sharper than", 5, 60, p.v[SLOT_ANG]) || !sdGet(F_SWINGMAX, L"Largest swing", 0, 30, max) ||
         !sdGet(F_LEFT, L"Left bends", 50, 150, left) || !sdGet(F_RIGHT, L"Right bends", 50, 150, right)) return false;
@@ -422,14 +422,15 @@ static const Row ROWS[] = {
     {1, 100, F_TRAVEL, L"Cutter travel (down)", L"mm"}, {1, 138, F_CUTSPEED, L"Cutting speed (down)", L"mm/min"},
     {1, 176, F_PASSES, L"Passes per slot", L""}, {1, 214, F_SLOTANG, L"Slot corners sharper than", L"deg"},
     {1, 290, F_SWINGMAX, L"Largest swing", L"deg"},
+    {1, 404, F_BIT, L"Plexi router bit", L"mm"},
     {0, 378, F_LEFT, L"Left bends", L"%"}, {0, 416, F_RIGHT, L"Right bends", L"%"}};
 static const int COLX[] = {24, 392};
 static void stripPaint(HDC d, const RECT& r) {
-    RECT f = {0, r.bottom - 62, r.right, r.bottom}, l = {368, 74, 369, 446}, h = {24, 340, 344, 341};
+    RECT f = {0, r.bottom - 62, r.right, r.bottom}, l = {368, 74, 369, 474}, h = {24, 340, 344, 341};
     HBRUSH b = CreateSolidBrush(ui::PAGE), n = CreateSolidBrush(ui::LINE);
     FillRect(d, &f, b); FillRect(d, &l, n); FillRect(d, &h, n);
     DeleteObject(b); DeleteObject(n);
-    RECT note = {24, 462, r.right - 24, r.bottom - 74};
+    RECT note = {24, 488, r.right - 24, r.bottom - 74};
     ui::round(d, note, 8, ui::AMBER_SOFT, ui::AMBER_SOFT);
     const struct { int x, y; const wchar_t* t; } heads[] = {{24, 72, L"Material"}, {392, 72, L"Slots"}, {24, 350, L"Bend strength"}};
     for (int i = 0; i < 3; i++) { RECT q = {heads[i].x, heads[i].y, heads[i].x + 300, heads[i].y + 22}; ui::text(d, heads[i].t, q, ui::strong, ui::GREEN); }
@@ -440,9 +441,9 @@ static void stripPaint(HDC d, const RECT& r) {
     }
     const struct { int x, y; const wchar_t* t; } more[] = {{24, 16, L"Strip"}, {24, 176, L"Strip lies"}, {392, 328, L"Inside corners"}, {392, 366, L"Holes run"}};
     for (int i = 0; i < 4; i++) { RECT q = {more[i].x, more[i].y, more[i].x + 110, more[i].y + 32}; ui::text(d, more[i].t, q, i ? ui::body : ui::strong, ui::INK); }
-    RECT hint = {392, 406, r.right - 24, 450};
-    ui::text(d, L"Bend strength: 100 % = as delivered, more bends tighter. Best found with Tests > Test arc.", hint, ui::small_, ui::MUTED, DT_WORDBREAK);
-    RECT t = {38, 470, r.right - 38, 490}, c = {38, 490, r.right - 38, r.bottom - 76};
+    RECT hint = {392, 441, r.right - 24, 475};
+    ui::text(d, L"Diameter of the round bit that cuts the plexi. Inside corners are made shorter to fit its rounding. 0 = off.", hint, ui::small_, ui::MUTED, DT_WORDBREAK);
+    RECT t = {38, 496, r.right - 38, 516}, c = {38, 516, r.right - 38, r.bottom - 76};
     ui::text(d, L"Cut depth is set by hand on the cutter", t, ui::strong, ui::AMBER);
     ui::text(d, L"This machine has no motor for it. Adjust it for every thickness: cut a test slot, fold it, adjust again. A thin skin must remain that folds without breaking.",
              c, ui::small_, ui::INK, DT_WORDBREAK);
@@ -456,7 +457,7 @@ static std::vector<W> list(const wchar_t* a, const wchar_t* b, const wchar_t* c 
 static void stripDialog() {
     sdp = prm;
     sdp.storeProfile();
-    const int w = 744, h = 606;
+    const int w = 744, h = 632;
     sd = ui::dialog(wnd, L"Strip and cut settings", w, h, stripCommand, stripPaint);
     ui::edit(sd, L"", F_NAME, 78, 16, 266, 32);
     ui::button(sd, L"New strip...", F_NEW, 392, 16, 158, 32);
@@ -633,6 +634,21 @@ static void paintView(HDC d, const RECT& r) {
             ui::circle(d, q.x, q.y, 6, RGB(255, 255, 255));
             ui::circle(d, q.x, q.y, 4.5, turnDeg(c.pts[i - 1].p, c.pts[i].p, c.pts[i + 1].p) < 0 ? C_BACK : C_FRONT);
         }
+        for (size_t i = 0; i + 1 < c.pts.size(); i++) {   // what is left out at a corner
+            if (c.pts[i].shorter < .005) continue;
+            POINT q = toView(c.pts[i].p);
+            const W t = fmt(L"-%.1f", c.pts[i].shorter);
+            const int w = ui::width(d, t, ui::small_) + 12;
+            // Between the two edges of the corner, further out where they run close together.
+            Pt n = c.pts[i + 1].p, o = i ? c.pts[i - 1].p : c.pts[c.pts.size() - 2].p, m = c.pts[i].p;
+            double l1 = std::max(1e-9, dist(n, m)), l2 = std::max(1e-9, dist(o, m));
+            double vx1 = (n.x - m.x) / l1 + (o.x - m.x) / l2, vy1 = -((n.y - m.y) / l1 + (o.y - m.y) / l2), vl = std::max(.05, std::sqrt(vx1 * vx1 + vy1 * vy1));
+            const double away = std::max(1., std::min(2.2, .71 / std::sqrt(std::max(.05, 1 - vl * vl / 4))));
+            int x = (int)(q.x + vx1 / vl * away * (14 + w / 2)) - w / 2, y = (int)(q.y + vy1 / vl * away * 24) - 9;
+            RECT b = {x, y, x + w, y + 18};
+            ui::round(d, b, 5, ui::AMBER_SOFT, ui::AMBER);
+            ui::text(d, t, b, ui::small_, ui::AMBER, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        }
         // Start point with the working order, and the direction.
         const Contour& whole = drawing.contours[chosen[k]];
         POINT a = toView(whole.pts[0]), e = arrowEnd(whole, 100);
@@ -740,6 +756,24 @@ static Handle handleAt(int mx, int my) {
     }
     return h;
 }
+// How much strip is left out at one corner.
+static void shortenCorner(int i, size_t point) {
+    const double automatic = bitShortening(drawing.contours[i], point, prm);
+    const Pt at = base.contours[i].pts[point];
+    const CornerFix* f = fixAt(base.contours[i], at);
+    W v = f ? fmt(L"%.4g", f->shorter) : L"";
+    const W text = L"How much shorter should the strip be at this corner, in mm?\n0 = not shorter. Empty = automatic: " +
+                   (prm.bitDiameter <= 0 ? W(L"nothing, because no plexi router bit is entered in Settings.")
+                    : automatic <= 0 ? W(L"nothing, because the router cuts this corner sharp.")
+                                     : fmt(L"%.2f mm for a %.4g mm router bit.", automatic, prm.bitDiameter));
+    while (prompt(wnd, L"Make corner shorter", text, v)) {
+        double d;
+        if (v.find_first_not_of(L" ") == W::npos) clearFix(base.contours[i], at);
+        else if (toNumber(v, d) && d >= 0 && d <= 30) setFix(base.contours[i], at, d);
+        else { info(L"Please enter a length from 0 to 30 mm, or leave the field empty.", MB_ICONWARNING); continue; }
+        break;
+    }
+}
 static void contourMenu(int mx, int my) {
     size_t edge = 0;
     double part = 0;
@@ -755,6 +789,10 @@ static void contourMenu(int mx, int my) {
         if (e < best && isCorner(c, k)) { best = e; corner = k; }
     }
     HMENU m = CreatePopupMenu();
+    if (c.closed && best < 1e9) {
+        AppendMenuW(m, MF_STRING, ID_SHORTER, best <= 24 ? L"Make this corner shorter..." : L"Make the nearest corner shorter...");
+        AppendMenuW(m, MF_SEPARATOR, 0, 0);
+    }
     if (c.closed) {
         AppendMenuW(m, MF_STRING | (best < 1e9 ? 0 : MF_GRAYED), ID_STARTCORNER, L"Start at the nearest corner");
         AppendMenuW(m, MF_STRING, ID_STARTHERE, L"Start exactly here");
@@ -776,7 +814,8 @@ static void contourMenu(int mx, int my) {
         chosen.erase(std::remove(chosen.begin(), chosen.end(), i), chosen.end());
         chosen.insert(chosen.begin(), i);
     } else choose(i);
-    if (cmd == ID_STARTCORNER) startAt(i, corner);
+    if (cmd == ID_SHORTER) { shortenCorner(i, corner); rescale(); replan(); }
+    else if (cmd == ID_STARTCORNER) startAt(i, corner);
     else if (cmd == ID_STARTHERE) startAt(i, splitEdge(base.contours[i], edge, part));
     else if (cmd == ID_TURN) turnRound(i);
     else replan();
@@ -785,7 +824,7 @@ static void contourMenu(int mx, int my) {
 // The handle under the mouse with its explanation, and a hint in the corner.
 static void paintHandles(HDC d, const RECT& r) {
     RECT h = {16, 10, r.right - 16, 30};
-    ui::text(d, L"Click a corner to start there.  Click a green number to turn the direction round.  Right-click a line for more.", h, ui::small_, ui::MUTED,
+    ui::text(d, L"Click a corner to start there.  Click a green number to turn the direction round.  Right-click a corner to make it shorter.", h, ui::small_, ui::MUTED,
              DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
     if (hover.kind == Handle::NONE || hover.contour < 0 || hover.contour >= (int)drawing.contours.size()) return;
     const Contour& c = drawing.contours[hover.contour];
@@ -1166,7 +1205,7 @@ static void command(int id) {
                 post(Command(CMD_AXIS_TO, AX_SWING, 180));
             break;
         case ID_HELPTEXT: info(HELP); break;
-        case ID_ABOUT: info(L"Dobosen Control 2.1\nfor the DBX-A130 / A130X with ADTECH ADT-8940A1 card\n\n" + cardInfo + L"\n\n" + cardDetails); break;
+        case ID_ABOUT: info(L"Dobosen Control 2.2\nfor the DBX-A130 / A130X with ADTECH ADT-8940A1 card\n\n" + cardInfo + L"\n\n" + cardDetails); break;
         case ID_ALL: if (editable()) { current = -1; chosen.clear(); for (size_t i = 0; i < drawing.contours.size(); i++) chosen.push_back((int)i); replan(); } break;
         case ID_NONE: if (editable()) { current = -1; chosen.clear(); replan(); } break;
         case ID_REVERSE: if (editable()) { for (size_t i = 0; i < chosen.size(); i++) if (current < 0 || chosen[i] == current) reverseContour(base.contours[chosen[i]]); rescale(); replan(); } break;
@@ -1391,7 +1430,7 @@ int WINAPI WinMain(HINSTANCE hi, HINSTANCE, LPSTR, int show) {
     if (GetFileAttributesExW(lp.c_str(), GetFileExInfoStandard, &fa) && fa.nFileSizeLow > 5000000) MoveFileExW(lp.c_str(), (lp + L".old").c_str(), MOVEFILE_REPLACE_EXISTING);
     logFile = _wfopen(lp.c_str(), L"ab");
 
-    logLine(0, "program start 2.1");
+    logLine(0, "program start 2.2");
     CardReport rep;
     rep.log = logLine;
     card = findAdtCard(dir.c_str(), prm.cardNo, rep);

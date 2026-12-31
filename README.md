@@ -52,6 +52,7 @@ next to the button. *New strip...* copies the present one, so make one for each 
 | Swing the cutter | Opens the slot wider for sharp corners. Off for flat strip, as delivered. |
 | Inside corners | Slotted from the back (the cutter turns by 180 degrees) or from the front. |
 | Holes run | Which way round holes are made. Matters for strip with a folded edge. |
+| Plexi router bit | Diameter of the round bit that cuts the plexi faces. Makes the strip shorter where the bit leaves a rounding. 0 = off. See below. |
 | Bend strength | More than 100 % bends tighter. Best worked out with a test arc. |
 
 **Cut depth has no motor on this machine.** How deep the cutter goes into the metal is set by hand on the cutter.
@@ -102,6 +103,19 @@ part already cut turns green in the drawing, and the bar below the strip shows t
 After a job the strip ends at the bender. *Retract strip* pulls it back 303 mm to the cutter.
 
 The STOP button depends on Windows. **In danger use the red button on the machine.**
+
+### Corners that do not fit the plexi
+
+A round router bit leaves a rounding of its own radius in every inside corner of the plexi (and in the corners of
+holes). The folded strip cannot go all the way into it, so it has to be shorter there.
+
+- **All of them:** *Settings > Plexi router bit*, enter the diameter of the bit. The program works out each corner from
+  its angle: a 6 mm bit takes 1.4 mm out at a right angle, more at sharper corners. Outside corners stay as they are.
+- **One corner:** right-click it, *Make this corner shorter...* and enter the mm. This replaces the automatic value;
+  0 switches it off for this corner, an empty field brings the automatic value back.
+
+The yellow labels in the drawing show what is taken out, half on each side of the corner. Values entered by hand belong
+to the open drawing and are gone when it is opened again.
 
 ### What the direction changes
 

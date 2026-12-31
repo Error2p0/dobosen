@@ -37,6 +37,19 @@ double Contour::area() const {
     return a / 2;
 }
 
+const CornerFix* fixAt(const Contour& c, Pt p) {
+    for (size_t i = 0; i < c.fixes.size(); i++) if (dist(c.fixes[i].at, p) < 1e-4) return &c.fixes[i];
+    return 0;
+}
+void clearFix(Contour& c, Pt p) {
+    for (size_t i = 0; i < c.fixes.size();) if (dist(c.fixes[i].at, p) < 1e-4) c.fixes.erase(c.fixes.begin() + i); else i++;
+}
+void setFix(Contour& c, Pt p, double shorter) {
+    clearFix(c, p);
+    CornerFix f = {p, shorter};
+    c.fixes.push_back(f);
+}
+
 void reverseContour(Contour& c) {
     std::reverse(c.pts.begin(), c.pts.end());
     if (c.closed && !c.pts.empty()) std::rotate(c.pts.begin(), c.pts.end() - 1, c.pts.end());
@@ -56,11 +69,11 @@ size_t splitEdge(Contour& c, size_t i, double t) {
 }
 
 void scaleDrawing(Drawing& d, double sx, double sy) {
-    for (size_t i = 0; i < d.contours.size(); i++)
-        for (size_t k = 0; k < d.contours[i].pts.size(); k++) {
-            d.contours[i].pts[k].x *= sx;
-            d.contours[i].pts[k].y *= sy;
-        }
+    for (size_t i = 0; i < d.contours.size(); i++) {
+        Contour& c = d.contours[i];
+        for (size_t k = 0; k < c.pts.size(); k++) { c.pts[k].x *= sx; c.pts[k].y *= sy; }
+        for (size_t k = 0; k < c.fixes.size(); k++) { c.fixes[k].at.x *= sx; c.fixes[k].at.y *= sy; }   // the mm stay as entered
+    }
 }
 
 // ---------------------------------------------------------------- flattening

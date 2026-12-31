@@ -9,9 +9,13 @@ double turnDeg(Pt a, Pt b, Pt c);
 // Signed radius of the circle through three points; 1e9 when straight.
 double radius3(Pt a, Pt b, Pt c);
 
+// A corner whose strip length was set by hand.
+struct CornerFix { Pt at; double shorter; };
+
 // A finely flattened contour. For closed contours the first point is not repeated.
 struct Contour {
     std::vector<Pt> pts;
+    std::vector<CornerFix> fixes;
     bool closed;
     bool hole;
     Contour() : closed(false), hole(false) {}
@@ -27,6 +31,11 @@ struct Drawing {
 // Both return an empty string on success.
 std::string loadDxf(const std::string& data, Drawing& d);
 std::string loadPlt(const std::string& data, Drawing& d);
+
+// The setting made by hand for the corner at p, or 0.
+const CornerFix* fixAt(const Contour& c, Pt p);
+void setFix(Contour& c, Pt p, double shorter);
+void clearFix(Contour& c, Pt p);
 
 void reverseContour(Contour& c);
 // Makes pts[i] the first point of a closed contour.

@@ -126,7 +126,7 @@ static const double DEFAULT_BEND[][2] = {
     {48, 10}, {49, 9.5}, {50, 9}, {51, 8.5}, {52, 8}};
 
 Params::Params() : seq("PDNU"), offset(0.6), gap(20), spinUpMs(300), holesClockwise(0), cardNo(0),
-      thickness(0), width(0), cutSpeed(20000), cornerComp(0), current(0) {
+      thickness(0), width(0), cutSpeed(20000), cornerComp(0), bitDiameter(0), current(0) {
     std::memcpy(v, DEFAULTS, sizeof v);
 
     for (size_t i = 0; i < sizeof DEFAULT_BEND / sizeof DEFAULT_BEND[0]; i++)
@@ -144,11 +144,11 @@ static const int PROFILE_IDS = sizeof PROFILE_ID / sizeof PROFILE_ID[0];
 
 double& Params::profileField(int i) {
     if (i < PROFILE_IDS) return v[PROFILE_ID[i]];
-    double* own[] = {&offset, &holesClockwise, &thickness, &width, &cutSpeed, &cornerComp};
+    double* own[] = {&offset, &holesClockwise, &thickness, &width, &cutSpeed, &cornerComp, &bitDiameter};
     return *own[i - PROFILE_IDS];
 }
 const char* Params::profileKey(int i) {
-    static const char* own[] = {"contour_offset", "holes_clockwise", "thickness", "width", "cut_speed", "corner_length_correction"};
+    static const char* own[] = {"contour_offset", "holes_clockwise", "thickness", "width", "cut_speed", "corner_length_correction", "router_bit_diameter"};
     return i < PROFILE_IDS ? PARAM_INFO[PROFILE_ID[i]].key : own[i - PROFILE_IDS];
 }
 void Params::storeProfile() {
@@ -217,6 +217,7 @@ std::string Params::unsupported() const {
     if (!(cutSpeed > 0)) return "The cutting speed must be greater than zero.";
     if (thickness < 0 || width < 0) return "Thickness and width cannot be negative.";
     if (std::fabs(cornerComp) > 5) return "The length correction per corner must not exceed 5 mm.";
+    if (bitDiameter < 0 || bitDiameter > 50) return "The router bit diameter must be between 0 and 50 mm.";
     bool down = false;
     for (size_t i = 0; i < seq.size(); i++) {
         if (!std::strchr("PNDU", seq[i]) || !seq[i]) return "The slot sequence may only contain P, N, D and U.";

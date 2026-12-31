@@ -7,6 +7,23 @@
 static const double PI = 3.14159265358979323846;
 static double sgn(double v) { return v < 0 ? -1 : 1; }
 
+// A round router bit cannot cut a sharp corner into the acrylic: where the face has an inside corner
+// it leaves a rounding of its own radius. The strip has one sharp fold, which can only sit in the
+// middle of that rounding: it runs along two chords instead of into the corner.
+// Outside corners come out sharp. In holes it is the other way round.
+double bitShortening(const Contour& c, size_t i, const Params& p) {
+    size_t n = c.pts.size();
+    if (!c.closed || n < 3 || p.bitDiameter <= 0) return 0;
+    double turn = turnDeg(c.pts[(i + n - 1) % n], c.pts[i], c.pts[(i + 1) % n]);
+    if (std::fabs(turn) < p[SLOT_ANG]) return 0;
+    bool outward = (turn > 0) == (c.area() > 0);
+    if (outward != c.hole) return 0;
+    // The strip lies beside the line; inside the rounding that leaves it a smaller radius.
+    double r = std::max(0., p.bitDiameter / 2 + (c.hole ? p.offset : -p.offset));
+    double a = std::min(std::fabs(turn), 150.) * PI / 180;
+    return r * (2 * std::tan(a / 2) - 4 * std::sin(a / 4));
+}
+
 ControlPath buildControl(const Contour& c, const Params& p) {
     ControlPath r;
     r.closed = c.closed;
@@ -19,7 +36,16 @@ ControlPath buildControl(const Contour& c, const Params& p) {
     // Split at corners, then space points along every section by its curvature.
     double shortest = 1e9;
     size_t a = 0;
+    struct Shorter {
+        static double at(const Contour& c, size_t i, const Params& p) {
+            i %= c.pts.size();
+            const CornerFix* f = fixAt(c, c.pts[i]);
+            return f ? f->shorter : bitShortening(c, i, p);
+        }
+    };
+    const bool joint = c.closed && std::fabs(r.endTurn) >= p[SLOT_ANG];
     r.pts.push_back(CtlPt(v[0], true));
+    if (joint) r.pts.back().shorter = Shorter::at(c, 0, p);
     for (size_t b = 1; b < v.size(); b++) {
         bool last = b + 1 == v.size();
         if (!last && std::fabs(turnDeg(v[b - 1], v[b], v[b + 1])) < p[SLOT_ANG]) continue;
@@ -53,6 +79,7 @@ ControlPath buildControl(const Contour& c, const Params& p) {
         if (!at.empty() && L - at.back() < 0.6 * (at.back() - (at.size() > 1 ? at[at.size() - 2] : 0))) at.pop_back();
         for (size_t i = 0; i < at.size(); i++) r.pts.push_back(CtlPt(At::pos(v, s, a, at[i]), false));
         r.pts.push_back(CtlPt(v[b], true));
+        if (!last || joint) r.pts.back().shorter = Shorter::at(c, b, p);
         a = b;
     }
     if (shortest < 5) {
@@ -215,6 +242,29 @@ static void bendEvents(const ControlPath& c, const std::vector<double>& s, doubl
     }
 }
 
+// Extra or missing strip at the corners, half of it on each side. Between two corners the points keep
+// their distances, except close to a shortened corner, where they move together.
+static bool fitCorners(const ControlPath& c, const Params& p, std::vector<double>& s) {
+    const std::vector<double> o = s;
+    size_t a = 0;
+    for (size_t b = 1; b < s.size(); b++) {
+        if (!c.pts[b].corner) continue;
+        const double L = o[b] - o[a], ca = (p.cornerComp - c.pts[a].shorter) / 2, cb = (p.cornerComp - c.pts[b].shorter) / 2;
+        const double ma = ca < 0 ? std::min(-4 * ca, L / 2) : 0, mb = cb < 0 ? std::min(-4 * cb, L / 2) : 0;
+        if ((ca < 0 && ma < -1.25 * ca) || (cb < 0 && mb < -1.25 * cb)) return false;
+        for (size_t i = a + 1; i <= b; i++) {
+            double u = o[i] - o[a], w = u + ca;
+            if (u < ma) w = u * (ma + ca) / ma;
+            if (i == b) w = L + ca + cb;
+            else if (L - u < mb) w = L + ca + cb - (L - u) * (mb + cb) / mb;
+            s[i] = s[a] + w;
+        }
+        a = b;
+    }
+    for (size_t i = 1; i < s.size(); i++) if (s[i] <= s[i - 1]) return false;
+    return true;
+}
+
 Job planJob(const std::vector<ControlPath>& pieces, const Params& p) {
     Job job;
     job.error = p.unsupported();
@@ -232,15 +282,9 @@ Job planJob(const std::vector<ControlPath>& pieces, const Params& p) {
         std::vector<Pt> o = offsetPath(c, p.offset);
         std::vector<double> s(1, 0);
         for (size_t i = 1; i < o.size(); i++) s.push_back(s.back() + dist(o[i - 1], o[i]));
-        if (p.cornerComp != 0) {   // half of it on each side of a corner
-            double add = 0;
-            for (size_t i = 0; i < s.size(); i++) {
-                bool mid = i > 0 && i + 1 < s.size();
-                if (c.pts[i].corner && mid) { s[i] += add + p.cornerComp / 2; add += p.cornerComp; }
-                else if (i == 0) add = p.cornerComp / 2;
-                else s[i] += add + (i + 1 == s.size() ? p.cornerComp / 2 : 0);
-            }
-            for (size_t i = 1; i < s.size(); i++) if (s[i] <= s[i - 1]) { job.error = "The length correction per corner is larger than a side of this contour."; return job; }
+        if (!fitCorners(c, p, s)) {
+            job.error = "The strip would be shortened by more than a side of this contour is long.";
+            return job;
         }
         double endTurn = c.closed ? c.endTurn : p[BLADE_ANG];
         job.slots.push_back(makeSlot(start, endTurn, SLOT_START, (int)k, p));

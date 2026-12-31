@@ -7,7 +7,11 @@
 
 // Control points of one piece, on the drawn contour. The start point of a closed
 // contour appears again as the last point.
-struct CtlPt { Pt p; bool corner; CtlPt(Pt a = Pt(), bool c = false) : p(a), corner(c) {} };
+struct CtlPt {
+    Pt p; bool corner;
+    double shorter;        // strip taken out at this corner, mm
+    CtlPt(Pt a = Pt(), bool c = false) : p(a), corner(c), shorter(0) {}
+};
 struct ControlPath {
     std::vector<CtlPt> pts;
     bool closed;
@@ -16,6 +20,8 @@ struct ControlPath {
     ControlPath() : closed(false), endTurn(0) {}
 };
 ControlPath buildControl(const Contour& c, const Params& p);
+// What the router bit diameter alone takes out at point i of a contour.
+double bitShortening(const Contour& c, size_t i, const Params& p);
 
 enum OpType {
     OP_FEED,          // a = strip position, mm
